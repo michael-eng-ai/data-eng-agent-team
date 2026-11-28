@@ -1,0 +1,17 @@
+services:
+  de-team:
+    build:
+      context: .
+      args:
+        INSTALL_DBT: "true"
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "127.0.0.1:8000:8000"   # localhost only: the web UI has no login
+    volumes:
+      - ./workspace:/app/workspace
+      - ./config:/app/config:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # lets the container reach Ollama on your PC
+    restart: unless-stopped

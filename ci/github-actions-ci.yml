@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - run: uv run ruff check src tests
+      - run: uv run pytest -q
+      - name: CLI smoke test (fake LLM, no keys)
+        run: |
+          uv run de-team check-config --mock
+          DE_TEAM_WORKSPACE=/tmp/ws uv run de-team run --mock "crie um modelo dbt de receita por cliente"
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (with dbt)
+        run: docker compose build
+      - name: Smoke test inside the container
+        run: |
+          docker compose run --rm -e DE_TEAM_MOCK=1 de-team de-team check-config --mock
+          docker compose run --rm -e DE_TEAM_MOCK=1 de-team de-team run --mock "airflow dag diario"
+          docker compose run --rm de-team dbt --version

@@ -1,0 +1,51 @@
+# Data-engineering agent team.
+# Every model string is a LiteLLM model id: anthropic/..., openai/..., gemini/..., openrouter/<vendor>/..., ollama/...
+# ${VAR:-default} reads from the environment / .env, so you can swap models without editing this file.
+#
+# RULE (checked at startup): each author's reviewer must run on a DIFFERENT provider family.
+# openrouter/anthropic/... counts as "anthropic" (same vendor = same blind spots).
+#
+# Defaults follow the asymmetric finding of arXiv 2607.21656: Claude reviewing GPT drafts helped a lot;
+# GPT reviewing Claude drafts helped less, so most authors are GPT/Gemini reviewed by Claude, and the
+# one Claude author (cloud_infra) is reviewed by GPT. Measure on your own tasks and adjust.
+
+settings:
+  max_rework: 2              # reviewer/check rejections allowed before the task is marked rejected
+  temperature: 0.2
+  require_human_approval_for_destructive: true
+
+models:
+  claude_author: "${CLAUDE_AUTHOR_MODEL:-anthropic/claude-sonnet-5-5}"
+  claude_reviewer: "${REVIEWER_STRONG_MODEL:-anthropic/claude-opus-5-5}"
+  gpt_author: "${GPT_AUTHOR_MODEL:-openai/gpt-6.2-sol}"
+  gpt_reviewer: "${GPT_REVIEWER_MODEL:-openai/gpt-6.2-sol}"
+  gemini_author: "${GEMINI_AUTHOR_MODEL:-gemini/gemini-pro-latest}"
+
+lead:
+  model: "${LEAD_MODEL:-anthropic/claude-sonnet-5-5}"
+
+agents:
+  etl:
+    description: "Builds ingestion/ETL pipelines in Python (extract, transform, load, idempotent, incremental)."
+    model: "${ETL_MODEL:-openai/gpt-6.2-sol}"
+    reviewer: "${ETL_REVIEWER:-anthropic/claude-opus-5-5}"
+  sql_dbt:
+    description: "Writes SQL and dbt models, sources, tests and docs (staging -> marts)."
+    model: "${SQL_DBT_MODEL:-openai/gpt-6.2-sol}"
+    reviewer: "${SQL_DBT_REVIEWER:-anthropic/claude-opus-5-5}"
+  data_quality:
+    description: "Designs data tests: dbt tests, great-expectations style checks, freshness, anomalies."
+    model: "${DATA_QUALITY_MODEL:-gemini/gemini-pro-latest}"
+    reviewer: "${DATA_QUALITY_REVIEWER:-anthropic/claude-opus-5-5}"
+  orchestration:
+    description: "Writes Airflow DAGs or Dagster assets/jobs with retries, schedules and alerts."
+    model: "${ORCHESTRATION_MODEL:-gemini/gemini-pro-latest}"
+    reviewer: "${ORCHESTRATION_REVIEWER:-anthropic/claude-opus-5-5}"
+  cloud_infra:
+    description: "Terraform / Docker / cloud infra for data platforms (GCP, AWS, Azure, Snowflake, Databricks)."
+    model: "${CLOUD_INFRA_MODEL:-anthropic/claude-sonnet-5-5}"
+    reviewer: "${CLOUD_INFRA_REVIEWER:-openai/gpt-6.2-sol}"
+  docs:
+    description: "Writes READMEs, data dictionaries, runbooks and architecture notes (pt-BR or English)."
+    model: "${DOCS_MODEL:-gemini/gemini-pro-latest}"
+    reviewer: "${DOCS_REVIEWER:-anthropic/claude-sonnet-5-5}"

@@ -1,0 +1,59 @@
+"""Wire config + providers + tools into a runnable team."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from pathlib import Path
+
+from dotenv import load_dotenv
+from langgraph.types import Command
+
+from .config import load_config
+from .graph import Team, new_run
+from .jev import gate_from_env
+from .llm import FakeLLM, LiteLLMClient, default_fake_responder
+from .tools.sql import ReadOnlySQL, create_sample_warehouse
+from .tools.workspace import Workspace
+
+
+def mock_enabled() -> bool:
+    return os.environ.get("DE_TEAM_MOCK", "0").lower() in ("1", "true", "yes")
+
+
+def build_team(config_path: str = "config/agents.yaml", mock: bool | None = None) -> tuple[Team, object]:
+    load_dotenv(override=False)
+    mock = mock_enabled() if mock is None else mock
+    cfg = load_config(config_path, check_keys=not mock)
+    ws = Workspace(os.environ.get("DE_TEAM_WORKSPACE", "workspace"))
+    db = Path(os.environ.get("DE_TEAM_DUCKDB", str(ws.root / "warehouse.duckdb")))
+    if not db.exists():
+        create_sample_warehouse(db)
+    schema = ReadOnlySQL(db).schema()
+    if mock:
+        def factory(model, role):
+            return FakeLLM(model, role, default_fake_responder)
+    else:
+        def factory(model, role):
+            return LiteLLMClient(model, cfg.settings.temperature)
+    team = Team(cfg=cfg, llm_factory=factory, workspace=ws, schema=schema, gate=gate_from_env())
+    return team, team.build()
+
+
+def pending_interrupt(graph, config) -> dict | None:
+    snap = graph.get_state(config)
+    for t in getattr(snap, "tasks", ()) or ():
+        for it in getattr(t, "interrupts", ()) or ():
+            return it.value
+    return None
+
+
+def run_task(graph, task: str, approver: Callable[[dict], bool]) -> dict:
+    """Run to completion, asking `approver` whenever a destructive change needs a human."""
+    state, config = new_run(task)
+    graph.invoke(state, config)
+    while (req := pending_interrupt(graph, config)) is not None:
+        graph.invoke(Command(resume={"approve": bool(approver(req))}), config)
+    final = graph.get_state(config).values
+    return {"run_id": final.get("run_id"), "plan": final.get("plan"), "results": final.get("results", []),
+            "log": final.get("log", [])}
