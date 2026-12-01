@@ -54,6 +54,8 @@ Gemini writers start with the newest model that has a free tier, `gemini-4-hydro
 
 `GEMINI_FREE_TIER=1` (key without billing): Gemini calls count as US$0 in the log and spend cap, and the list price is kept in `list_cost_usd`. Pro models need billing. Project rule: even among cheap models, always use the **newest** one from each vendor; On Claude the cheap fallback is `claude-haiku-5-5` (`ANTHROPIC_FALLBACKS`).
 
+**Gate fallback (never silently disappears):** Decision 1 runs first. If it fails (timeout, 5xx, 429, auth or unparseable reply), the team tries Jev (if `TYPESAFE_API_KEY` is set) and then Claude `claude-haiku-5-5` (`GATE_FALLBACK_MODEL`) with the SAME questions, a JSON-only answer (`{id: {"p": 0-1}}`) and the same `GATE_MIN_PASS`. That call is logged as `gate=claude_fallback` with real tokens and cost and `calibrated=false` (an LLM's stated probability is not calibrated like a decision model's). If the writer also ended up on Claude, the gate still runs, marked `independent=false`. A failed gate is never a pass: if every gate fails, the work goes back for rework. Failed attempts are kept in `costs.jsonl` at US$0 with the error.
+
 **Spend cap:** `DE_TEAM_BUDGET_USD` (`.env.example` default: 1.00). Before every call the team projects the worst case (prompt + max output tokens) and stops if the total would exceed the cap. The result says `stopped: budget`.
 
 **Only Gemini + Anthropic keys (no OpenAI)?** Use `config/agents.gemini-claude.yaml`: every writer is Gemini (newest first) and every reviewer is Claude.

@@ -87,8 +87,13 @@ def main() -> int:
     out["wall_seconds"] = round(time.time() - t0, 1)
     out["declined_destructive"] = declined
     out["gate"] = getattr(team.gate, "name", "none") if team.gate.enabled else "off"
-    out["reviewers"] = {n: a.reviewer for n, a in team.cfg.agents.items()}
-    out["authors"] = {n: a.model for n, a in team.cfg.agents.items()}
+    out["configured_reviewers"] = {n: a.reviewer for n, a in team.cfg.agents.items()}
+    out["configured_authors"] = {n: a.model for n, a in team.cfg.agents.items()}
+    # what ACTUALLY served each attempt (after fallbacks / skips)
+    out["served"] = [{"agent": r["agent"], "attempt": r["attempt"], "writer": r.get("writer"),
+                      "reviewer": r.get("reviewer"), "review_skipped": r.get("review_skipped"),
+                      "gate": (r.get("gate") or {}).get("name"), "verdict": r.get("verdict")}
+                     for r in out.get("reviews", [])]
     report = WS / "runs" / f"e2e_report_{out['run_id']}.json"
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(out, indent=2, ensure_ascii=False, default=str), encoding="utf-8")

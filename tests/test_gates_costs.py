@@ -62,7 +62,8 @@ def test_gate_from_env_modes(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "x")
     assert isinstance(gate_from_env(), JevGate)
     monkeypatch.setenv("GEMINI_API_KEY", "y")
-    assert isinstance(gate_from_env(), GeminiDecisionGate)  # Decision 1 is default when both exist
+    g = gate_from_env()  # auto: Decision 1 first, Jev only if Decision 1 errors
+    assert [type(x) for x in g.gates] == [GeminiDecisionGate, JevGate]
     monkeypatch.setenv("QUALITY_GATE", "jev")
     assert isinstance(gate_from_env(), JevGate)
     monkeypatch.setenv("QUALITY_GATE", "both")
@@ -71,7 +72,7 @@ def test_gate_from_env_modes(monkeypatch):
     assert isinstance(gate_from_env(), NullGate)
     monkeypatch.setenv("JEV_MIN_PASS", "0.9")
     monkeypatch.setenv("QUALITY_GATE", "auto")
-    assert gate_from_env().min_pass == 0.9
+    assert gate_from_env().gates[0].min_pass == 0.9
 
 
 def test_composite_requires_all():

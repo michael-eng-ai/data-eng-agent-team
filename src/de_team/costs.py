@@ -14,7 +14,7 @@ class CostLog:
     def record(self, run_id: str, role: str, kind: str, usage: dict) -> dict:
         entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run_id": run_id, "role": role, "kind": kind,
                  **{k: usage.get(k) for k in ("model", "gate", "input_tokens", "output_tokens", "cost_usd",
-                                        "list_cost_usd")
+                                        "list_cost_usd", "tried", "error", "calibrated")
                     if k in usage}}
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +78,11 @@ class BudgetedLLM:
 
     def complete(self, system: str, user: str) -> str:
         max_out = getattr(self.inner, "max_tokens", None) or 4000
-        est = self.budget.check(self.model, len(system) + len(user), max_out)
+        # worst case over the whole fallback chain: a free Gemini call may end up served by paid Claude
+        chain = [self.model, *(getattr(self.inner, "fallbacks", None) or [])]
+        n = len(system) + len(user)
+        worst = max(chain, key=lambda m: Budget.estimate(m, n, max_out))
+        est = self.budget.check(worst, n, max_out)
         try:
             return self.inner.complete(system, user)
         finally:

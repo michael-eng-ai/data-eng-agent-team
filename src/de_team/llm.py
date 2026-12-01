@@ -37,6 +37,7 @@ class LiteLLMClient:
         # newer models (e.g. Gemini 3.5, Claude 5.5) reject `temperature`; drop unsupported params
         litellm.drop_params = True
         errors = []
+        self.last_usage = None
         for model in [self.model, *self.fallbacks]:
             kwargs = {}
             if model.startswith("ollama/") and os.environ.get("OLLAMA_BASE_URL"):
@@ -55,11 +56,17 @@ class LiteLLMClient:
                 )
             except Exception as e:  # noqa: BLE001 - provider errors vary; decide by message
                 msg = str(e).lower()
-                errors.append(f"{model}: {type(e).__name__}")
+                code = next((c for c in ("429", "503", "500", "404", "401", "timeout") if c in msg), "")
+                errors.append(f"{model}: {type(e).__name__}{' ' + code if code else ''}")
                 if any(h in msg for h in RETRYABLE_HINTS) and model != ([self.model, *self.fallbacks])[-1]:
                     continue
+                # every model failed: still leave a record of what was tried (logged at $0)
+                self.last_usage = {"model": None, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
+                                   "tried": errors, "error": f"{type(e).__name__}: {str(e)[:160]}"}
                 raise
             self.last_usage = usage_from_response(resp, model)
+            if errors:
+                self.last_usage["tried"] = errors  # failed attempts before the model that served
             return resp.choices[0].message.content or ""
         raise RuntimeError("all models failed: " + "; ".join(errors))
 

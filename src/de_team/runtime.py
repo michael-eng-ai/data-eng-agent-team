@@ -42,10 +42,16 @@ def build_team(config_path: str = "config/agents.yaml", mock: bool | None = None
         def factory(model, role):
             max_out = (st.max_tokens_lead if role == "lead" else
                        st.max_tokens_reviewer if role.startswith("reviewer") else st.max_tokens_author)
+            if role == "gate":  # Claude fallback gate: exactly the configured model, small JSON answer
+                return BudgetedLLM(LiteLLMClient(model, st.temperature, [], 1500), budget)
             writer = role != "lead" and not role.startswith("reviewer")
             chain = st.fallbacks_for(model, cross_vendor=writer)
             return BudgetedLLM(LiteLLMClient(model, st.temperature, chain, max_out), budget)
-    gate = gate_from_env() if not mock else _mock_gate()
+    fb_model = os.environ.get("GATE_FALLBACK_MODEL", "anthropic/claude-haiku-5-5").strip()
+    fb_ok = bool(fb_model) and not mock and (not fb_model.startswith("anthropic/")
+                                             or bool(os.environ.get("ANTHROPIC_API_KEY")))
+    fb_llm = factory(fb_model, "gate") if fb_ok else None
+    gate = gate_from_env(fb_llm) if not mock else _mock_gate()
     team = Team(cfg=cfg, llm_factory=factory, workspace=ws, schema=schema, gate=gate,
                 cost_log=CostLog(ws.root / "runs" / "costs.jsonl"))
     return team, team.build()

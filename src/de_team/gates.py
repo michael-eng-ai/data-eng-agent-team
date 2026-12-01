@@ -16,8 +16,14 @@ Gates:
   Price: free tier free of charge (Google may use free-tier data to improve products); paid $0.10 / 1M input.
 - JevGate (TypeSafe), optional, see jev.py.
 
+- ClaudeFallbackGate: when the gate above errors (timeout, 5xx, 429, auth, unparseable reply), the SAME
+  questions go to Claude (GATE_FALLBACK_MODEL, default anthropic/claude-haiku-5-5), JSON-only answers,
+  same GATE_MIN_PASS. Logged as gate=claude_fallback with real tokens/cost and calibrated=false (an LLM's
+  stated probability is not a calibrated decision-model probability). A failed gate is never a pass.
+
 QUALITY_GATE env: auto (default) | gemini_decision | jev | both | none
-  auto = Gemini Decision 1 if GEMINI_API_KEY, else Jev if TYPESAFE_API_KEY, else none.
+  auto = Gemini Decision 1 if GEMINI_API_KEY, then Jev if TYPESAFE_API_KEY, then the Claude fallback.
+  GATE_FALLBACK_MODEL="" disables the Claude fallback.
 """
 
 from __future__ import annotations
@@ -154,7 +160,81 @@ class CompositeGate:
         return GateResult(ok, scores, "; ".join(reasons) or "ok", usage=usage)
 
 
-def gate_from_env() -> JudgeGate:
+CLAUDE_GATE_SYSTEM = """You are a strict quality gate for data-engineering work. Answer ONLY with a JSON object,
+no prose, no code fences. For each question id give:
+- type noul: {"p": <probability 0..1 that the statement is TRUE>}
+- type choice: {"choice": "<one of the options>", "p": <confidence 0..1>}
+- type score: {"score": <number>, "p": <confidence 0..1>}
+Be skeptical: if you cannot verify a statement from the input, give a low p."""
+
+
+class ClaudeFallbackGate:
+    """Same questions as Decision 1, answered by a Claude model. Not calibrated."""
+
+    enabled = True
+    name = "claude_fallback"
+
+    def __init__(self, llm, min_pass: float = 0.7, questions: dict | None = None):
+        self.llm = llm  # anything with complete(system, user) and optional last_usage
+        self.min_pass = min_pass
+        self.questions = questions or DECISION_QUESTIONS
+
+    def judge(self, task, summary, files, review_notes, schema: str = "") -> GateResult:
+        from .llm import parse_json
+
+        qs = {k: {kk: v for kk, v in q.items() if kk in ("type", "instructions", "criteria", "options")}
+              for k, q in self.questions.items()}
+        user = (build_state_text(task, summary, files, review_notes, schema)
+                + "\n\nQUESTIONS:\n" + json.dumps(qs, ensure_ascii=False))
+        reply = self.llm.complete(CLAUDE_GATE_SYSTEM, user)
+        lu = dict(getattr(self.llm, "last_usage", None) or {})
+        usage = {**lu, "gate": self.name, "calibrated": False}
+        data = parse_json(reply)  # raises on non-JSON: caller treats it as a failed gate
+        scores = {}
+        for qid in self.questions:
+            a = data.get(qid)
+            p = a.get("p") if isinstance(a, dict) else a
+            if not isinstance(p, (int, float)) or not 0 <= float(p) <= 1:
+                raise ValueError(f"claude_fallback gate: missing/invalid answer for {qid!r}")
+            scores[qid] = float(p)
+        failing = [k for k, v in scores.items() if v < self.min_pass]
+        reason = ("Claude fallback gate (uncalibrated) below threshold for: " + ", ".join(failing)
+                  if failing else "ok")
+        return GateResult(not failing, scores, reason, usage=usage)
+
+
+class FallbackGate:
+    """Try gates in order; the next one runs only if the previous one ERRORED (a low score is a real fail).
+    If every gate errors, raise: the review node turns that into request_changes, never a pass."""
+
+    enabled = True
+
+    def __init__(self, gates: list[JudgeGate]):
+        self.gates = gates
+        self.name = " -> ".join(getattr(g, "name", type(g).__name__) for g in gates)
+        self.last_errors: list[str] = []
+
+    def judge(self, task, summary, files, review_notes, schema: str = "") -> GateResult:
+        errors = []
+        for g in self.gates:
+            try:
+                r = g.judge(task, summary, files, review_notes, schema)
+            except Exception as e:  # noqa: BLE001 - provider outage, auth, parse: try the next gate
+                if type(e).__name__ == "BudgetExceeded":
+                    raise
+                errors.append(f"{getattr(g, 'name', 'gate')}: {type(e).__name__}: {str(e)[:200]}")
+                continue
+            self.last_errors = errors
+            if errors:
+                r.reason = f"{r.reason} (served by {getattr(g, 'name', 'gate')} after: {'; '.join(errors)})"
+            r.served_by = getattr(g, "name", "gate")
+            r.fallback_errors = errors
+            return r
+        self.last_errors = errors
+        raise RuntimeError("all quality gates failed: " + "; ".join(errors))
+
+
+def gate_from_env(fallback_llm=None) -> JudgeGate:
     mode = os.environ.get("QUALITY_GATE", "auto").strip().lower()
     gkey = os.environ.get("GEMINI_API_KEY")
     jkey = os.environ.get("TYPESAFE_API_KEY") or os.environ.get("JEV_API_KEY")
@@ -169,15 +249,15 @@ def gate_from_env() -> JudgeGate:
     if mode == "none":
         return NullGate()
     if mode == "gemini_decision":
-        return gem() if gkey else NullGate()
-    if mode == "jev":
-        return jev() if jkey else NullGate()
-    if mode == "both":
+        primary = [gem()] if gkey else []
+    elif mode == "jev":
+        primary = [jev()] if jkey else []
+    elif mode == "both":
         gates = ([gem()] if gkey else []) + ([jev()] if jkey else [])
-        return CompositeGate(gates) if len(gates) > 1 else (gates[0] if gates else NullGate())
-    # auto
-    if gkey:
-        return gem()
-    if jkey:
-        return jev()
-    return NullGate()
+        primary = [CompositeGate(gates)] if len(gates) > 1 else gates
+    else:  # auto
+        primary = ([gem()] if gkey else []) + ([jev()] if jkey else [])
+    chain = primary + ([ClaudeFallbackGate(fallback_llm, mp)] if fallback_llm is not None else [])
+    if not chain:
+        return NullGate()
+    return chain[0] if len(chain) == 1 else FallbackGate(chain)

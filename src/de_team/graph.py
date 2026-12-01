@@ -164,6 +164,7 @@ class Team:
                 raise
             except Exception as e:  # provider down: try the next different-vendor reviewer
                 errors.append(f"{model}: {type(e).__name__}: {str(e)[:120]}")
+                usage = self._usage({**state, "usage": usage}, role, "llm", getattr(llm, "last_usage", None))
                 continue
             lu = getattr(llm, "last_usage", None)
             usage = self._usage({**state, "usage": usage}, role, "llm", lu)
@@ -188,14 +189,30 @@ class Team:
                 files = [f for f in state["output"].get("files", []) if isinstance(f, dict)]
                 g = self.gate.judge(cur["task"], str(state["output"].get("summary", "")), files,
                                     str(rv.get("notes", "")), self.schema)
-                rv["gate"] = {"name": gname, "passed": g.passed, "scores": g.scores, "reason": g.reason}
+                served_gate = getattr(g, "served_by", gname)
+                ginfo = {"name": served_gate, "passed": g.passed, "scores": g.scores, "reason": g.reason}
+                if served_gate == "claude_fallback":
+                    gm = (g.usage or {}).get("model", "") if isinstance(g.usage, dict) else ""
+                    ginfo["calibrated"] = False
+                    ginfo["independent"] = provider_family(gm or "anthropic/x") != fam
+                    ginfo["fallback_errors"] = getattr(g, "fallback_errors", [])
+                rv["gate"] = ginfo
+                failed = [{"gate": e.split(":")[0], "model": None, "input_tokens": 0, "output_tokens": 0,
+                           "cost_usd": 0.0, "error": e} for e in getattr(g, "fallback_errors", [])]
+                usage = self._usage({**state, "usage": usage}, f"gate:{cur['agent']}", "gate", failed)
                 usage = self._usage({**state, "usage": usage}, f"gate:{cur['agent']}", "gate", g.usage)
                 if not g.passed:
                     verdict, issues = "request_changes", issues + [g.reason]
                 elif verdict == "skipped":
                     verdict = "approve"  # no cross-vendor review possible; the gate alone vouched for it
-            except Exception as e:  # gate outage must not silently approve or block forever
-                rv["gate"] = {"name": gname, "passed": None, "error": str(e)[:300]}
+            except BudgetExceeded:
+                raise
+            except Exception as e:  # every gate failed: never a pass
+                failed = [{"gate": x.split(":")[0], "model": None, "input_tokens": 0, "output_tokens": 0,
+                           "cost_usd": 0.0, "error": x} for x in getattr(self.gate, "last_errors", [])]
+                usage = self._usage({**state, "usage": usage}, f"gate:{cur['agent']}", "gate", failed)
+                rv["gate"] = {"name": gname, "passed": False, "error": str(e)[:300]}
+                verdict, issues = "request_changes", issues + [f"quality gate unavailable: {str(e)[:200]}"]
         if verdict == "skipped":  # neither an independent reviewer nor a working gate: do not accept
             verdict, issues = "request_changes", ["no independent check available: " + rv["skip_reason"]]
         rv["verdict"], rv["blocking_issues"], rv["reviewer_model"] = verdict, issues, reviewer_used
@@ -203,8 +220,10 @@ class Team:
         gate_note = ""
         if rv.get("gate"):
             gt = rv["gate"]
-            gate_note = f" | gate {gt['name']}: " + ("error" if gt["passed"] is None
+            gate_note = f" | gate {gt['name']}: " + ("error" if gt.get("error")
                                                     else "pass" if gt["passed"] else "fail")
+            if gt.get("calibrated") is False:
+                gate_note += f" (uncalibrated, independent={gt.get('independent')})"
             if gt.get("scores"):
                 gate_note += " " + json.dumps({k: round(v, 2) for k, v in gt["scores"].items()})
         history = [*state.get("reviews", []), {"agent": cur["agent"], "attempt": state.get("rework", 0) + 1,

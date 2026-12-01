@@ -54,6 +54,8 @@ Os escritores Gemini começam pelo modelo mais novo com free tier, o `gemini-4-h
 
 `GEMINI_FREE_TIER=1` (chave sem faturamento): as chamadas Gemini contam US$ 0 no log e no teto de gasto, e o preço de tabela fica guardado em `list_cost_usd`. Os modelos Pro precisam de faturamento ativo. Regra do projeto: mesmo entre os modelos baratos, use sempre o **mais novo** de cada fabricante; No Claude, o fallback barato é o `claude-haiku-5-5` (`ANTHROPIC_FALLBACKS`).
 
+**Fallback do portão (nunca some em silêncio):** o Decision 1 roda primeiro. Se ele falhar (timeout, 5xx, 429, autenticação ou resposta ilegível), o time tenta o Jev (se houver `TYPESAFE_API_KEY`) e depois o Claude `claude-haiku-5-5` (`GATE_FALLBACK_MODEL`), com as MESMAS perguntas, resposta só em JSON (`{id: {"p": 0-1}}`) e o mesmo `GATE_MIN_PASS`. Essa chamada aparece no log como `gate=claude_fallback`, com tokens e custo reais e `calibrated=false` (a probabilidade de um LLM não é calibrada como a de um modelo de decisão). Se o escritor também acabou no Claude, o portão roda mesmo assim, marcado `independent=false`. Um portão que falhou nunca conta como aprovação: se todos falharem, o trabalho volta para retrabalho. As tentativas que falharam ficam no `costs.jsonl` com custo US$ 0 e o erro.
+
 **Teto de gasto:** `DE_TEAM_BUDGET_USD` (padrão no `.env.example`: 1,00). Antes de cada chamada, o time projeta o pior caso (prompt + máximo de tokens de saída) e para se o total passar do teto. O resultado diz `stopped: budget`.
 
 **Só tem chave Gemini + Anthropic (sem OpenAI)?** Use o perfil `config/agents.gemini-claude.yaml`: todos os escritores são Gemini (do mais novo para o mais antigo) e todos os revisores são Claude.
