@@ -48,7 +48,11 @@ flowchart TD
 
 Why Claude reviews most work: in [arXiv 2607.21656](https://arxiv.org/html/2607.21656), Claude reviewing GPT drafts raised the pass rate from 71.6% to 89.7%, while GPT reviewing Claude drafts dropped it from 91.4% to 82.8%. Small study (116 tasks): measure on your own work. Every model is overridable by env var (e.g. `ETL_MODEL=openrouter/deepseek/deepseek-v4-pro`).
 
-Gemini writers start with the newest model that has a free tier, `gemini-4-hydrogen`. On 429/503 the team moves immediately to `gemini-3.8-flash`, then `gemini-3.5-flash-lite`, and only as a last resort `gemini-3.1-flash-lite` and `gemini-2.5-flash-lite` (`GEMINI_FALLBACKS`). Do not use argon/neon/carbon: no free tier. Pro models need billing. Project rule: even among cheap models, always use the **newest** one from each vendor; `3.1` and `2.5` are last resort only. On Claude the cheap fallback is `claude-haiku-5-5` (`ANTHROPIC_FALLBACKS`).
+Gemini writers start with the newest model that has a free tier, `gemini-4-hydrogen`. If it fails (429/503/timeout), the team moves immediately to `gemini-3.8-flash`, and if that fails too, to **Claude `claude-haiku-5-5`** (`GEMINI_FALLBACKS`). There is no flash-lite fallback. Do not use argon/neon/carbon: no free tier.
+
+**Review stays cross-vendor even after a fallback:** if Claude ended up writing the work and the configured reviewer is also Claude, the reviewer switches to `gemini-4-hydrogen` (which falls back to `gemini-3.8-flash`). If both Gemini models fail, the review is **skipped** (never a same-manufacturer review), the reason is logged, and only the Decision 1 gate can approve. With no reviewer and no gate, the work is not accepted.
+
+`GEMINI_FREE_TIER=1` (key without billing): Gemini calls count as US$0 in the log and spend cap, and the list price is kept in `list_cost_usd`. Pro models need billing. Project rule: even among cheap models, always use the **newest** one from each vendor; On Claude the cheap fallback is `claude-haiku-5-5` (`ANTHROPIC_FALLBACKS`).
 
 **Spend cap:** `DE_TEAM_BUDGET_USD` (`.env.example` default: 1.00). Before every call the team projects the worst case (prompt + max output tokens) and stops if the total would exceed the cap. The result says `stopped: budget`.
 

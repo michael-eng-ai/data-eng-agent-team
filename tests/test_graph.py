@@ -173,6 +173,6 @@ def test_fallbacks_prefer_newest():
     for path in ("config/agents.yaml", "config/agents.gemini-claude.yaml"):
         st = load_config(path).settings
         assert st.fallbacks_for("anthropic/claude-sonnet-5-5") == ["anthropic/claude-haiku-5-5"]
-        gem = st.fallbacks_for("gemini/gemini-4-hydrogen")
-        assert gem[:2] == ["gemini/gemini-3.8-flash", "gemini/gemini-3.5-flash-lite"]
-        assert gem[-2:] == ["gemini/gemini-3.1-flash-lite", "gemini/gemini-2.5-flash-lite"]  # last resort only
+        chain = st.fallbacks_for("gemini/gemini-4-hydrogen", cross_vendor=True)
+        assert chain == ["gemini/gemini-3.8-flash", "anthropic/claude-haiku-5-5"]
+        assert not any("flash-lite" in m for m in chain)

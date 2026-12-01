@@ -48,7 +48,11 @@ flowchart TD
 
 Por que Claude revisa a maioria: no estudo [arXiv 2607.21656](https://arxiv.org/html/2607.21656), Claude revisando rascunhos do GPT subiu a taxa de acerto de 71,6% para 89,7%, enquanto GPT revisando Claude caiu de 91,4% para 82,8%. É um estudo pequeno (116 tarefas), então meça nas suas tarefas e ajuste. Qualquer modelo pode ser trocado por variável de ambiente (ex.: `ETL_MODEL=openrouter/deepseek/deepseek-v4-pro`).
 
-Os escritores Gemini começam pelo modelo mais novo com free tier, o `gemini-4-hydrogen`. Se ele der 429/503, o time passa na hora para `gemini-3.8-flash`, depois `gemini-3.5-flash-lite`, e só em último caso `gemini-3.1-flash-lite` e `gemini-2.5-flash-lite` (`GEMINI_FALLBACKS`). Não use argon/neon/carbon: não têm free tier. Os modelos Pro precisam de faturamento ativo. Regra do projeto: mesmo entre os modelos baratos, use sempre o **mais novo** de cada fabricante; `3.1` e `2.5` são só último recurso. No Claude, o fallback barato é o `claude-haiku-5-5` (`ANTHROPIC_FALLBACKS`).
+Os escritores Gemini começam pelo modelo mais novo com free tier, o `gemini-4-hydrogen`. Se ele falhar (429/503/timeout), o time passa na hora para o `gemini-3.8-flash`, e se esse também falhar, para o **Claude `claude-haiku-5-5`** (`GEMINI_FALLBACKS`). Não há fallback para os modelos flash-lite. Não use argon/neon/carbon: não têm free tier.
+
+**Revisão continua cruzada mesmo no fallback:** se um trabalho acabou escrito pelo Claude e o revisor configurado também é Claude, o revisor vira o `gemini-4-hydrogen` (que cai para o `gemini-3.8-flash`). Se os dois Gemini falharem, a revisão é **pulada** (nunca revisão pelo mesmo fabricante), o motivo fica registrado e só o portão Decision 1 pode aprovar. Sem revisor e sem portão, o trabalho não é aceito.
+
+`GEMINI_FREE_TIER=1` (chave sem faturamento): as chamadas Gemini contam US$ 0 no log e no teto de gasto, e o preço de tabela fica guardado em `list_cost_usd`. Os modelos Pro precisam de faturamento ativo. Regra do projeto: mesmo entre os modelos baratos, use sempre o **mais novo** de cada fabricante; No Claude, o fallback barato é o `claude-haiku-5-5` (`ANTHROPIC_FALLBACKS`).
 
 **Teto de gasto:** `DE_TEAM_BUDGET_USD` (padrão no `.env.example`: 1,00). Antes de cada chamada, o time projeta o pior caso (prompt + máximo de tokens de saída) e para se o total passar do teto. O resultado diz `stopped: budget`.
 

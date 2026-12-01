@@ -42,7 +42,9 @@ def build_team(config_path: str = "config/agents.yaml", mock: bool | None = None
         def factory(model, role):
             max_out = (st.max_tokens_lead if role == "lead" else
                        st.max_tokens_reviewer if role.startswith("reviewer") else st.max_tokens_author)
-            return BudgetedLLM(LiteLLMClient(model, st.temperature, st.fallbacks_for(model), max_out), budget)
+            writer = role != "lead" and not role.startswith("reviewer")
+            chain = st.fallbacks_for(model, cross_vendor=writer)
+            return BudgetedLLM(LiteLLMClient(model, st.temperature, chain, max_out), budget)
     gate = gate_from_env() if not mock else _mock_gate()
     team = Team(cfg=cfg, llm_factory=factory, workspace=ws, schema=schema, gate=gate,
                 cost_log=CostLog(ws.root / "runs" / "costs.jsonl"))

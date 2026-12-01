@@ -15,7 +15,8 @@ class LLM(Protocol):
     def complete(self, system: str, user: str) -> str: ...
 
 
-RETRYABLE_HINTS = ("rate", "429", "503", "overload", "unavailable", "not found", "404", "quota")
+RETRYABLE_HINTS = ("rate", "429", "503", "overload", "unavailable", "not found", "404", "quota", "timeout",
+                   "timed out", "resource_exhausted")
 
 
 class LiteLLMClient:
@@ -74,7 +75,14 @@ def usage_from_response(resp, model: str) -> dict:
         cost = float(litellm.completion_cost(completion_response=resp))
     except Exception:  # noqa: BLE001 - unknown price for this model
         cost = None
-    return {"model": model, "input_tokens": tin, "output_tokens": tout, "cost_usd": cost}
+    out = {"model": model, "input_tokens": tin, "output_tokens": tout, "cost_usd": cost}
+    if gemini_free_tier() and model.startswith("gemini/"):
+        out["list_cost_usd"], out["cost_usd"] = cost, 0.0  # key without billing: Google cannot charge
+    return out
+
+
+def gemini_free_tier() -> bool:
+    return os.environ.get("GEMINI_FREE_TIER", "0").lower() in ("1", "true", "yes")
 
 
 class FakeLLM:

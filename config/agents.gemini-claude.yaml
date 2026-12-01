@@ -7,9 +7,18 @@ settings:
   max_rework: 2
   temperature: 0.2
   require_human_approval_for_destructive: true
+  # Fallbacks on 429/503/timeout (no SDK retries, so it moves on fast).
+  # Gemini writers: gemini-4-hydrogen -> gemini-3.8-flash -> Claude Haiku 5.5. No flash-lite fallback.
+  # Reviewers/lead only use the same-vendor part of a chain.
   fallbacks:
-    gemini: "${GEMINI_FALLBACKS:-gemini/gemini-3.8-flash,gemini/gemini-3.5-flash-lite,gemini/gemini-3.1-flash-lite,gemini/gemini-2.5-flash-lite}"
+    gemini: "${GEMINI_FALLBACKS:-gemini/gemini-3.8-flash,anthropic/claude-haiku-5-5}"
     anthropic: "${ANTHROPIC_FALLBACKS:-anthropic/claude-sonnet-5-5,anthropic/claude-haiku-5-5}"
+  # If a writer ends up on Claude (fallback) and its configured reviewer is Claude too, review with these
+  # instead (newest Gemini first; the Gemini reviewer itself falls back to gemini-3.8-flash). If none
+  # works, the review is SKIPPED (never same-manufacturer) and only the decision gate can vouch.
+  cross_reviewers:
+    anthropic: "${CLAUDE_WRITER_REVIEWERS:-gemini/gemini-4-hydrogen}"
+    gemini: "${GEMINI_WRITER_REVIEWERS:-anthropic/claude-sonnet-5-5}"
 
 lead:
   model: "${LEAD_MODEL:-anthropic/claude-sonnet-5-5}"

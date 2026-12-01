@@ -13,7 +13,8 @@ class CostLog:
 
     def record(self, run_id: str, role: str, kind: str, usage: dict) -> dict:
         entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "run_id": run_id, "role": role, "kind": kind,
-                 **{k: usage.get(k) for k in ("model", "gate", "input_tokens", "output_tokens", "cost_usd")
+                 **{k: usage.get(k) for k in ("model", "gate", "input_tokens", "output_tokens", "cost_usd",
+                                        "list_cost_usd")
                     if k in usage}}
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,10 @@ class Budget:
 
     @staticmethod
     def estimate(model: str, prompt_chars: int, max_out: int) -> float:
+        from .llm import gemini_free_tier
+
+        if gemini_free_tier() and model.startswith("gemini/"):
+            return 0.0
         try:
             import litellm
 

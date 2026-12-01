@@ -46,6 +46,7 @@ class TeamState(TypedDict, total=False):
     approved: bool
     usage: list[dict]
     reviews: list[dict]
+    served_by: str
 
 
 LLMFactory = Callable[[str, str], LLM]  # (model, role) -> LLM
@@ -102,6 +103,7 @@ class Team:
             return {"current": None}
         cur = queue.pop(0)
         return {"current": cur, "queue": queue, "rework": 0, "feedback": [], "output": {}, "review": {},
+                "served_by": "",
                 "checks": {}, "approved": False}
 
     def author(self, state: TeamState) -> dict:
@@ -123,9 +125,13 @@ class Team:
             out = {"summary": f"invalid reply: {e}", "files": [], "commands": []}
         out.setdefault("files", [])
         out.setdefault("commands", [])
-        return {"output": out, "usage": self._usage(state, spec.name, "llm", getattr(llm, "last_usage", None)),
-                "log": self._log(state, f"{spec.name} ({spec.model}) wrote "
-                                                      f"{len(out['files'])} file(s), attempt {state.get('rework', 0) + 1}")}
+        lu = getattr(llm, "last_usage", None) or {}
+        served = lu.get("model") or spec.model
+        note = "" if served == spec.model else f" [fallback from {spec.model}]"
+        return {"output": out, "served_by": served,
+                "usage": self._usage(state, spec.name, "llm", getattr(llm, "last_usage", None)),
+                "log": self._log(state, f"{spec.name} ({served}{note}) wrote "
+                                        f"{len(out['files'])} file(s), attempt {state.get('rework', 0) + 1}")}
 
     def checks(self, state: TeamState) -> dict:
         out = state["output"]
@@ -134,23 +140,49 @@ class Team:
         return {"checks": rep.as_dict(), "log": self._log(state, f"checks: ok={rep.ok} errors={len(rep.errors)} "
                                                                 f"destructive={len(rep.destructive)}")}
 
+    def reviewer_candidates(self, spec, served: str) -> list[str]:
+        fam = provider_family(served)
+        if provider_family(spec.reviewer) != fam:
+            return [spec.reviewer]
+        return self.cfg.settings.cross_reviewers_for(fam)
+
     def review(self, state: TeamState) -> dict:
         cur = state["current"]
         spec = self.cfg.agents[cur["agent"]]
-        assert provider_family(spec.model) != provider_family(spec.reviewer)  # also enforced at load time
-        llm = self.llm_factory(spec.reviewer, f"reviewer:{cur['agent']}")
+        served = state.get("served_by") or spec.model
+        fam = provider_family(served)
+        role = f"reviewer:{cur['agent']}"
         user = (f"Task: {cur['task']}\n\nDeterministic checks: {json.dumps(state['checks'])}\n\n"
                 f"Proposed work:\n{json.dumps(state['output'])[:20000]}")
-        try:
-            rv = parse_json(llm.complete(prompts.REVIEWER, user))
-        except BudgetExceeded:
-            raise
-        except Exception as e:
-            rv = {"verdict": "request_changes", "blocking_issues": [f"reviewer reply unusable: {e}"]}
-        verdict = "approve" if str(rv.get("verdict", "")).lower() == "approve" else "request_changes"
-        issues = [str(i) for i in rv.get("blocking_issues", []) or []]
-        usage = self._usage(state, f"reviewer:{cur['agent']}", "llm", getattr(llm, "last_usage", None))
-        if verdict == "approve" and self.gate.enabled:
+        usage, rv, reviewer_used, errors = list(state.get("usage", [])), None, None, []
+        for model in self.reviewer_candidates(spec, served):
+            assert provider_family(model) != fam  # never same-manufacturer review
+            llm = self.llm_factory(model, role)
+            try:
+                reply = llm.complete(prompts.REVIEWER, user)
+            except BudgetExceeded:
+                raise
+            except Exception as e:  # provider down: try the next different-vendor reviewer
+                errors.append(f"{model}: {type(e).__name__}: {str(e)[:120]}")
+                continue
+            lu = getattr(llm, "last_usage", None)
+            usage = self._usage({**state, "usage": usage}, role, "llm", lu)
+            reviewer_used = (lu or {}).get("model") or model
+            try:
+                rv = parse_json(reply)
+            except Exception as e:
+                rv = {"verdict": "request_changes", "blocking_issues": [f"reviewer reply unusable: {e}"]}
+            break
+        skipped = rv is None
+        if skipped:
+            why = (f"no reviewer from a manufacturer other than '{fam}' was available"
+                   + (": " + "; ".join(errors) if errors else " (none configured)"))
+            rv = {"verdict": "skipped", "blocking_issues": [], "skip_reason": why}
+            verdict, issues = "skipped", []
+        else:
+            verdict = "approve" if str(rv.get("verdict", "")).lower() == "approve" else "request_changes"
+            issues = [str(i) for i in rv.get("blocking_issues", []) or []]
+        if verdict in ("approve", "skipped") and self.gate.enabled:
             gname = getattr(self.gate, "name", "gate")
             try:
                 files = [f for f in state["output"].get("files", []) if isinstance(f, dict)]
@@ -160,9 +192,14 @@ class Team:
                 usage = self._usage({**state, "usage": usage}, f"gate:{cur['agent']}", "gate", g.usage)
                 if not g.passed:
                     verdict, issues = "request_changes", issues + [g.reason]
+                elif verdict == "skipped":
+                    verdict = "approve"  # no cross-vendor review possible; the gate alone vouched for it
             except Exception as e:  # gate outage must not silently approve or block forever
                 rv["gate"] = {"name": gname, "passed": None, "error": str(e)[:300]}
-        rv["verdict"], rv["blocking_issues"], rv["reviewer_model"] = verdict, issues, spec.reviewer
+        if verdict == "skipped":  # neither an independent reviewer nor a working gate: do not accept
+            verdict, issues = "request_changes", ["no independent check available: " + rv["skip_reason"]]
+        rv["verdict"], rv["blocking_issues"], rv["reviewer_model"] = verdict, issues, reviewer_used
+        rv["review_skipped"] = skipped
         gate_note = ""
         if rv.get("gate"):
             gt = rv["gate"]
@@ -171,10 +208,12 @@ class Team:
             if gt.get("scores"):
                 gate_note += " " + json.dumps({k: round(v, 2) for k, v in gt["scores"].items()})
         history = [*state.get("reviews", []), {"agent": cur["agent"], "attempt": state.get("rework", 0) + 1,
-                                               "reviewer": spec.reviewer, "verdict": verdict,
-                                               "issues": issues, "gate": rv.get("gate")}]
+                                               "writer": served, "reviewer": reviewer_used,
+                                               "review_skipped": skipped, "skip_reason": rv.get("skip_reason"),
+                                               "verdict": verdict, "issues": issues, "gate": rv.get("gate")}]
         return {"review": rv, "usage": usage, "reviews": history,
-                "log": self._log(state, f"review by {spec.reviewer}: {verdict}{gate_note}"
+                "log": self._log(state, (f"review SKIPPED ({rv['skip_reason']})" if skipped
+                                         else f"review by {reviewer_used}") + f": {verdict}{gate_note}"
                                                      + (f" ({len(issues)} issue(s))" if issues else ""))}
 
     def rework(self, state: TeamState) -> dict:

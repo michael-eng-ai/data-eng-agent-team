@@ -156,9 +156,11 @@ def test_gemini_defaults_and_profile():
     cfg = load_config("config/agents.yaml")
     gem = [a for a in cfg.agents.values() if provider_family(a.model) == "gemini"]
     assert gem and all(a.model == "gemini/gemini-4-hydrogen" for a in gem)
-    assert cfg.settings.fallbacks_for("gemini/gemini-4-hydrogen") == [
-        "gemini/gemini-3.8-flash", "gemini/gemini-3.5-flash-lite",
-        "gemini/gemini-3.1-flash-lite", "gemini/gemini-2.5-flash-lite"]
+    st = cfg.settings
+    assert st.fallbacks_for("gemini/gemini-4-hydrogen", cross_vendor=True) == [
+        "gemini/gemini-3.8-flash", "anthropic/claude-haiku-5-5"]  # writer chain, no flash-lite
+    assert st.fallbacks_for("gemini/gemini-4-hydrogen") == ["gemini/gemini-3.8-flash"]  # reviewer: same vendor
+    assert st.cross_reviewers_for("anthropic") == ["gemini/gemini-4-hydrogen"]
     prof = load_config("config/agents.gemini-claude.yaml")
     assert prof.providers_in_use() == {"gemini", "anthropic"}
     for a in prof.agents.values():

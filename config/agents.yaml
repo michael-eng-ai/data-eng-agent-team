@@ -8,8 +8,7 @@
 # Defaults follow the asymmetric finding of arXiv 2607.21656: Claude reviewing GPT drafts helped a lot;
 # GPT reviewing Claude drafts helped less, so most authors are GPT/Gemini reviewed by Claude, and the
 # one Claude author (cloud_infra) is reviewed by GPT. Measure on your own tasks and adjust.
-# Gemini writers: newest model with a free tier first (gemini-4-hydrogen), then gemini-3.8-flash,
-# gemini-3.5-flash-lite; 3.1/2.5 flash-lite only as last resort. Fall-through is immediate on 429/503.
+# Gemini writers: gemini-4-hydrogen (newest with a free tier) -> gemini-3.8-flash -> claude-haiku-5-5.
 # Do not use argon/neon/carbon (no free tier).
 # Only Gemini + Anthropic keys? Use config/agents.gemini-claude.yaml (DE_TEAM_CONFIG or --config).
 
@@ -17,17 +16,25 @@ settings:
   max_rework: 2              # reviewer/check rejections allowed before the task is marked rejected
   temperature: 0.2
   require_human_approval_for_destructive: true
-  # Tried in order when a model returns 429/503/not-found. Same vendor only (keeps the cross-provider rule).
+  # Fallbacks on 429/503/timeout (no SDK retries, so it moves on fast).
+  # Gemini writers: gemini-4-hydrogen -> gemini-3.8-flash -> Claude Haiku 5.5. No flash-lite fallback.
+  # Reviewers/lead only use the same-vendor part of a chain.
   fallbacks:
-    gemini: "${GEMINI_FALLBACKS:-gemini/gemini-3.8-flash,gemini/gemini-3.5-flash-lite,gemini/gemini-3.1-flash-lite,gemini/gemini-2.5-flash-lite}"
+    gemini: "${GEMINI_FALLBACKS:-gemini/gemini-3.8-flash,anthropic/claude-haiku-5-5}"
     anthropic: "${ANTHROPIC_FALLBACKS:-anthropic/claude-sonnet-5-5,anthropic/claude-haiku-5-5}"
+  # If a writer ends up on Claude (fallback) and its configured reviewer is Claude too, review with these
+  # instead (newest Gemini first; the Gemini reviewer itself falls back to gemini-3.8-flash). If none
+  # works, the review is SKIPPED (never same-manufacturer) and only the decision gate can vouch.
+  cross_reviewers:
+    anthropic: "${CLAUDE_WRITER_REVIEWERS:-gemini/gemini-4-hydrogen}"
+    gemini: "${GEMINI_WRITER_REVIEWERS:-anthropic/claude-sonnet-5-5}"
 
 models:
   claude_author: "${CLAUDE_AUTHOR_MODEL:-anthropic/claude-sonnet-5-5}"
   claude_reviewer: "${REVIEWER_STRONG_MODEL:-anthropic/claude-opus-5-5}"
   gpt_author: "${GPT_AUTHOR_MODEL:-openai/gpt-6.2-sol}"
   gpt_reviewer: "${GPT_REVIEWER_MODEL:-openai/gpt-6.2-sol}"
-  gemini_author: "${GEMINI_AUTHOR_MODEL:-gemini/gemini-4-hydrogen}"   # free tier; falls back newest-first
+  gemini_author: "${GEMINI_AUTHOR_MODEL:-gemini/gemini-4-hydrogen}"   # free tier; then 3.8-flash, then Claude Haiku 5.5
 
 lead:
   model: "${LEAD_MODEL:-anthropic/claude-sonnet-5-5}"

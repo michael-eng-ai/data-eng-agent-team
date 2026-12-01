@@ -58,18 +58,30 @@ class Settings(BaseModel):
     max_rework: int = 2
     temperature: float = 0.2
     require_human_approval_for_destructive: bool = True
-    # vendor family -> comma-separated fallback models tried on 429/503 (same vendor only)
+    # vendor family -> comma-separated fallback models tried on 429/503/timeout.
+    # Writers walk the whole chain (it may cross vendors, e.g. Gemini -> Claude Haiku);
+    # reviewers and the lead only use the same-vendor part of it.
     fallbacks: dict[str, str] = Field(default_factory=dict)
+    # vendor family of the model that ACTUALLY wrote -> reviewers to use when the configured reviewer
+    # is from that same vendor (happens after a cross-vendor writer fallback).
+    cross_reviewers: dict[str, str] = Field(default_factory=dict)
     # output caps keep cost predictable (and make the budget projection meaningful)
     max_tokens_lead: int = 6000
-    max_tokens_author: int = 8000
+    max_tokens_author: int = 16000
     max_tokens_reviewer: int = 3000
 
-    def fallbacks_for(self, model: str) -> list[str]:
+    @staticmethod
+    def _split(raw: str) -> list[str]:
+        return [m.strip() for m in (raw or "").split(",") if m.strip()]
+
+    def fallbacks_for(self, model: str, cross_vendor: bool = False) -> list[str]:
         fam = provider_family(model)
-        raw = self.fallbacks.get(fam, "")
-        out = [m.strip() for m in raw.split(",") if m.strip()]
-        return [m for m in out if provider_family(m) == fam and m != model]
+        out = [m for m in self._split(self.fallbacks.get(fam, "")) if m != model]
+        return out if cross_vendor else [m for m in out if provider_family(m) == fam]
+
+    def cross_reviewers_for(self, writer_family: str) -> list[str]:
+        return [m for m in self._split(self.cross_reviewers.get(writer_family, ""))
+                if provider_family(m) != writer_family]
 
 
 class AgentSpec(BaseModel):
