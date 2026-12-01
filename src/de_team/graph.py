@@ -10,6 +10,7 @@ lead -> next -> author -> checks -> review (cross-provider, + decision gate: Gem
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from langgraph.types import interrupt
 from . import prompts
 from .checks import check_artifacts
 from .config import TeamConfig, provider_family
-from .costs import CostLog
+from .costs import BudgetExceeded, CostLog
 from .jev import JudgeGate, NullGate
 from .llm import LLM, parse_json
 from .tools.git_tools import commit_on_branch
@@ -44,6 +45,7 @@ class TeamState(TypedDict, total=False):
     log: list[str]
     approved: bool
     usage: list[dict]
+    reviews: list[dict]
 
 
 LLMFactory = Callable[[str, str], LLM]  # (model, role) -> LLM
@@ -73,14 +75,19 @@ class Team:
     def lead(self, state: TeamState) -> dict:
         roster = "\n".join(f"- {n}: {a.description}" for n, a in self.cfg.agents.items())
         llm = self.llm_factory(self.cfg.lead_model, "lead")
-        assignments, plan = [], ""
+        assignments, plan, reply = [], "", ""
         try:
-            data = parse_json(llm.complete(prompts.LEAD.format(roster=roster), state["task"]))
+            reply = llm.complete(prompts.LEAD.format(roster=roster), state["task"])
+            data = parse_json(reply)
             plan = str(data.get("plan", ""))
             assignments = [a for a in data.get("assignments", [])
                            if isinstance(a, dict) and a.get("agent") in self.cfg.agents]
-        except Exception as e:  # bad JSON from the lead: fall back to one generic assignment
-            plan = f"lead reply unusable ({e}); routing whole task to sql_dbt"
+        except BudgetExceeded:
+            raise
+        except Exception as e:  # bad/truncated JSON from the lead: salvage complete assignments
+            assignments = salvage_assignments(reply, set(self.cfg.agents))
+            plan = (f"lead reply was not valid JSON ({e}); salvaged {len(assignments)} assignment(s)"
+                    if assignments else f"lead reply unusable ({e}); routing whole task to one agent")
         if not assignments:
             first = "sql_dbt" if "sql_dbt" in self.cfg.agents else next(iter(self.cfg.agents))
             assignments = [{"agent": first, "task": state["task"]}]
@@ -110,6 +117,8 @@ class Team:
         system = prompts.AUTHOR.format(name=spec.name, description=spec.description, schema=self.schema[:6000])
         try:
             out = parse_json(llm.complete(system, user))
+        except BudgetExceeded:
+            raise
         except Exception as e:
             out = {"summary": f"invalid reply: {e}", "files": [], "commands": []}
         out.setdefault("files", [])
@@ -134,6 +143,8 @@ class Team:
                 f"Proposed work:\n{json.dumps(state['output'])[:20000]}")
         try:
             rv = parse_json(llm.complete(prompts.REVIEWER, user))
+        except BudgetExceeded:
+            raise
         except Exception as e:
             rv = {"verdict": "request_changes", "blocking_issues": [f"reviewer reply unusable: {e}"]}
         verdict = "approve" if str(rv.get("verdict", "")).lower() == "approve" else "request_changes"
@@ -154,9 +165,15 @@ class Team:
         rv["verdict"], rv["blocking_issues"], rv["reviewer_model"] = verdict, issues, spec.reviewer
         gate_note = ""
         if rv.get("gate"):
-            gate_note = f" | gate {rv['gate']['name']}: " + ("error" if rv["gate"]["passed"] is None
-                                                            else "pass" if rv["gate"]["passed"] else "fail")
-        return {"review": rv, "usage": usage,
+            gt = rv["gate"]
+            gate_note = f" | gate {gt['name']}: " + ("error" if gt["passed"] is None
+                                                    else "pass" if gt["passed"] else "fail")
+            if gt.get("scores"):
+                gate_note += " " + json.dumps({k: round(v, 2) for k, v in gt["scores"].items()})
+        history = [*state.get("reviews", []), {"agent": cur["agent"], "attempt": state.get("rework", 0) + 1,
+                                               "reviewer": spec.reviewer, "verdict": verdict,
+                                               "issues": issues, "gate": rv.get("gate")}]
+        return {"review": rv, "usage": usage, "reviews": history,
                 "log": self._log(state, f"review by {spec.reviewer}: {verdict}{gate_note}"
                                                      + (f" ({len(issues)} issue(s))" if issues else ""))}
 
@@ -247,7 +264,23 @@ class Team:
         return g.compile(checkpointer=checkpointer or MemorySaver())
 
 
+_PAIR = re.compile(r'\{\s*"agent"\s*:\s*"([a-z_]+)"\s*,\s*"task"\s*:\s*"((?:[^"\\]|\\.)*)"\s*\}', re.S)
+
+
+def salvage_assignments(reply: str, valid: set[str]) -> list[dict]:
+    """Recover every complete {"agent": ..., "task": ...} object from a truncated lead reply."""
+    out = []
+    for agent, task in _PAIR.findall(reply or ""):
+        if agent in valid:
+            try:
+                task = json.loads(f'"{task}"')
+            except json.JSONDecodeError:
+                pass
+            out.append({"agent": agent, "task": task})
+    return out
+
+
 def new_run(task: str) -> tuple[dict, dict]:
     run_id = uuid.uuid4().hex[:8]
-    return ({"run_id": run_id, "task": task, "results": [], "log": [], "usage": []},
+    return ({"run_id": run_id, "task": task, "results": [], "log": [], "usage": [], "reviews": []},
             {"configurable": {"thread_id": run_id}, "recursion_limit": 200})

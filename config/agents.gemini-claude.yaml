@@ -1,5 +1,5 @@
 # Profile for people with only GEMINI_API_KEY + ANTHROPIC_API_KEY (no OpenAI).
-# Every writer is Gemini Flash-Lite (free tier); every reviewer is Claude (a different vendor).
+# Every writer is Gemini (newest free-tier model first, see fallbacks); every reviewer is Claude.
 # Second gate: Gemini Decision 1 (free tier) - see QUALITY_GATE in .env.example.
 # Use: uv run de-team run --config config/agents.gemini-claude.yaml "..."   (or DE_TEAM_CONFIG=...)
 
@@ -8,8 +8,8 @@ settings:
   temperature: 0.2
   require_human_approval_for_destructive: true
   fallbacks:
-    gemini: "${GEMINI_FALLBACKS:-gemini/gemini-flash-lite-latest,gemini/gemini-3.1-flash-lite,gemini/gemini-2.5-flash-lite}"
-    anthropic: "${ANTHROPIC_FALLBACKS:-anthropic/claude-sonnet-5-5,anthropic/claude-haiku-4-5}"
+    gemini: "${GEMINI_FALLBACKS:-gemini/gemini-3.8-flash,gemini/gemini-3.5-flash-lite,gemini/gemini-3.1-flash-lite,gemini/gemini-2.5-flash-lite}"
+    anthropic: "${ANTHROPIC_FALLBACKS:-anthropic/claude-sonnet-5-5,anthropic/claude-haiku-5-5}"
 
 lead:
   model: "${LEAD_MODEL:-anthropic/claude-sonnet-5-5}"
@@ -17,25 +17,25 @@ lead:
 agents:
   etl:
     description: "Builds ingestion/ETL pipelines in Python (extract, transform, load, idempotent, incremental)."
-    model: "${ETL_MODEL:-gemini/gemini-3.5-flash-lite}"
+    model: "${ETL_MODEL:-gemini/gemini-4-hydrogen}"
     reviewer: "${ETL_REVIEWER:-anthropic/claude-opus-5-5}"
   sql_dbt:
     description: "Writes SQL and dbt models, sources, tests and docs (staging -> marts)."
-    model: "${SQL_DBT_MODEL:-gemini/gemini-3.5-flash-lite}"
+    model: "${SQL_DBT_MODEL:-gemini/gemini-4-hydrogen}"
     reviewer: "${SQL_DBT_REVIEWER:-anthropic/claude-opus-5-5}"
   data_quality:
     description: "Designs data tests: dbt tests, great-expectations style checks, freshness, anomalies."
-    model: "${DATA_QUALITY_MODEL:-gemini/gemini-3.5-flash-lite}"
+    model: "${DATA_QUALITY_MODEL:-gemini/gemini-4-hydrogen}"
     reviewer: "${DATA_QUALITY_REVIEWER:-anthropic/claude-sonnet-5-5}"
   orchestration:
     description: "Writes Airflow DAGs or Dagster assets/jobs with retries, schedules and alerts."
-    model: "${ORCHESTRATION_MODEL:-gemini/gemini-3.5-flash-lite}"
+    model: "${ORCHESTRATION_MODEL:-gemini/gemini-4-hydrogen}"
     reviewer: "${ORCHESTRATION_REVIEWER:-anthropic/claude-sonnet-5-5}"
   cloud_infra:
     description: "Terraform / Docker / cloud infra for data platforms (GCP, AWS, Azure, Snowflake, Databricks)."
-    model: "${CLOUD_INFRA_MODEL:-gemini/gemini-3.5-flash-lite}"
+    model: "${CLOUD_INFRA_MODEL:-gemini/gemini-4-hydrogen}"
     reviewer: "${CLOUD_INFRA_REVIEWER:-anthropic/claude-opus-5-5}"
   docs:
     description: "Writes READMEs, data dictionaries, runbooks and architecture notes (pt-BR or English)."
-    model: "${DOCS_MODEL:-gemini/gemini-3.5-flash-lite}"
+    model: "${DOCS_MODEL:-gemini/gemini-4-hydrogen}"
     reviewer: "${DOCS_REVIEWER:-anthropic/claude-sonnet-5-5}"

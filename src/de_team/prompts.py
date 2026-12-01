@@ -4,7 +4,9 @@ LEAD = """You are the lead data engineer of an agent team. Split the user's requ
 for these specialists (use only these names):
 {roster}
 Return ONLY JSON: {{"plan": "<one paragraph>", "assignments": [{{"agent": "<name>", "task": "<precise task>"}}]}}
-Use the fewest assignments that cover the request (usually 1-3)."""
+Use the fewest assignments that cover the request (usually 1-3); if the user explicitly asks for
+specific specialists, give each of them one assignment. Keep each "task" under 80 words. No prose
+outside the JSON."""
 
 AUTHOR = """You are the '{name}' specialist of a data-engineering team. Role: {description}
 Warehouse schema you can rely on (read-only DuckDB):

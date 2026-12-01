@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 from langgraph.types import Command
 
 from .config import load_config
-from .costs import CostLog, summarize
+from .costs import Budget, BudgetedLLM, BudgetExceeded, CostLog, summarize
 from .gates import gate_from_env
 from .graph import Team, new_run
 from .llm import FakeLLM, LiteLLMClient, default_fake_responder
@@ -35,8 +35,14 @@ def build_team(config_path: str = "config/agents.yaml", mock: bool | None = None
         def factory(model, role):
             return FakeLLM(model, role, default_fake_responder)
     else:
+        cap = os.environ.get("DE_TEAM_BUDGET_USD")
+        budget = Budget(float(cap) if cap else None)
+        st = cfg.settings
+
         def factory(model, role):
-            return LiteLLMClient(model, cfg.settings.temperature, cfg.settings.fallbacks_for(model))
+            max_out = (st.max_tokens_lead if role == "lead" else
+                       st.max_tokens_reviewer if role.startswith("reviewer") else st.max_tokens_author)
+            return BudgetedLLM(LiteLLMClient(model, st.temperature, st.fallbacks_for(model), max_out), budget)
     gate = gate_from_env() if not mock else _mock_gate()
     team = Team(cfg=cfg, llm_factory=factory, workspace=ws, schema=schema, gate=gate,
                 cost_log=CostLog(ws.root / "runs" / "costs.jsonl"))
@@ -60,10 +66,14 @@ def pending_interrupt(graph, config) -> dict | None:
 def run_task(graph, task: str, approver: Callable[[dict], bool]) -> dict:
     """Run to completion, asking `approver` whenever a destructive change needs a human."""
     state, config = new_run(task)
-    graph.invoke(state, config)
-    while (req := pending_interrupt(graph, config)) is not None:
-        graph.invoke(Command(resume={"approve": bool(approver(req))}), config)
+    stopped = None
+    try:
+        graph.invoke(state, config)
+        while (req := pending_interrupt(graph, config)) is not None:
+            graph.invoke(Command(resume={"approve": bool(approver(req))}), config)
+    except BudgetExceeded as e:
+        stopped = f"budget: {e}"
     final = graph.get_state(config).values
     return {"run_id": final.get("run_id"), "plan": final.get("plan"), "results": final.get("results", []),
-            "log": final.get("log", []), "usage": final.get("usage", []),
-            "cost": summarize(final.get("usage", []))}
+            "log": final.get("log", []), "usage": final.get("usage", []), "reviews": final.get("reviews", []),
+            "cost": summarize(final.get("usage", [])), "stopped": stopped}

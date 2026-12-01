@@ -60,6 +60,10 @@ class Settings(BaseModel):
     require_human_approval_for_destructive: bool = True
     # vendor family -> comma-separated fallback models tried on 429/503 (same vendor only)
     fallbacks: dict[str, str] = Field(default_factory=dict)
+    # output caps keep cost predictable (and make the budget projection meaningful)
+    max_tokens_lead: int = 6000
+    max_tokens_author: int = 8000
+    max_tokens_reviewer: int = 3000
 
     def fallbacks_for(self, model: str) -> list[str]:
         fam = provider_family(model)

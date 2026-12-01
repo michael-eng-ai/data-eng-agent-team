@@ -41,16 +41,18 @@ flowchart TD
 | lead | plans and routes | `anthropic/claude-sonnet-5-5` | — |
 | etl | Python ingestion/ETL | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5-5` |
 | sql_dbt | SQL and dbt models | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5-5` |
-| data_quality | data tests and quality | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-opus-5-5` |
-| orchestration | Airflow DAGs / Dagster assets | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-opus-5-5` |
+| data_quality | data tests and quality | `gemini/gemini-4-hydrogen` | `anthropic/claude-opus-5-5` |
+| orchestration | Airflow DAGs / Dagster assets | `gemini/gemini-4-hydrogen` | `anthropic/claude-opus-5-5` |
 | cloud_infra | Terraform, Docker, cloud | `anthropic/claude-sonnet-5-5` | `openai/gpt-6.2-sol` |
-| docs | READMEs, data dictionaries, runbooks | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-sonnet-5-5` |
+| docs | READMEs, data dictionaries, runbooks | `gemini/gemini-4-hydrogen` | `anthropic/claude-sonnet-5-5` |
 
 Why Claude reviews most work: in [arXiv 2607.21656](https://arxiv.org/html/2607.21656), Claude reviewing GPT drafts raised the pass rate from 71.6% to 89.7%, while GPT reviewing Claude drafts dropped it from 91.4% to 82.8%. Small study (116 tasks): measure on your own work. Every model is overridable by env var (e.g. `ETL_MODEL=openrouter/deepseek/deepseek-v4-pro`).
 
-Gemini writers use `gemini-3.5-flash-lite`, which works on the free tier. On 429/503 the team tries, in order, `gemini-flash-lite-latest`, `gemini-3.1-flash-lite` and `gemini-2.5-flash-lite` (`GEMINI_FALLBACKS`). Pro models need billing.
+Gemini writers start with the newest model that has a free tier, `gemini-4-hydrogen`. On 429/503 the team moves immediately to `gemini-3.8-flash`, then `gemini-3.5-flash-lite`, and only as a last resort `gemini-3.1-flash-lite` and `gemini-2.5-flash-lite` (`GEMINI_FALLBACKS`). Do not use argon/neon/carbon: no free tier. Pro models need billing. Project rule: even among cheap models, always use the **newest** one from each vendor; `3.1` and `2.5` are last resort only. On Claude the cheap fallback is `claude-haiku-5-5` (`ANTHROPIC_FALLBACKS`).
 
-**Only Gemini + Anthropic keys (no OpenAI)?** Use `config/agents.gemini-claude.yaml`: every writer is Gemini Flash-Lite and every reviewer is Claude.
+**Spend cap:** `DE_TEAM_BUDGET_USD` (`.env.example` default: 1.00). Before every call the team projects the worst case (prompt + max output tokens) and stops if the total would exceed the cap. The result says `stopped: budget`.
+
+**Only Gemini + Anthropic keys (no OpenAI)?** Use `config/agents.gemini-claude.yaml`: every writer is Gemini (newest first) and every reviewer is Claude.
 
 ```bash
 DE_TEAM_CONFIG=config/agents.gemini-claude.yaml uv run de-team run "task"

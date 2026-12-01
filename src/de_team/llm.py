@@ -42,6 +42,9 @@ class LiteLLMClient:
                 kwargs["api_base"] = os.environ["OLLAMA_BASE_URL"]
             if self.max_tokens:
                 kwargs["max_tokens"] = self.max_tokens
+            # fall through to the next (older) model right away on 429/503: no SDK-level retries
+            kwargs["num_retries"] = 0
+            kwargs["timeout"] = float(os.environ.get("DE_TEAM_LLM_TIMEOUT", "180"))
             try:
                 resp = litellm.completion(
                     model=model,

@@ -28,3 +28,55 @@ def summarize(entries: list[dict]) -> dict:
     known = [e["cost_usd"] for e in entries if e.get("cost_usd") is not None]
     return {"calls": len(entries), "input_tokens": tot_in, "output_tokens": tot_out,
             "cost_usd_known": round(sum(known), 6), "calls_without_price": len(entries) - len(known)}
+
+
+class BudgetExceeded(RuntimeError):
+    """Raised before a call whose projected cost would push total spend over the cap."""
+
+
+class Budget:
+    """Hard spend cap in USD. Projection = spent so far + worst-case cost of the next call
+    (estimated prompt tokens + the call's max output tokens at list price)."""
+
+    def __init__(self, cap_usd: float | None):
+        self.cap = cap_usd
+        self.spent = 0.0
+
+    @staticmethod
+    def estimate(model: str, prompt_chars: int, max_out: int) -> float:
+        try:
+            import litellm
+
+            pin, pout = litellm.cost_per_token(model=model, prompt_tokens=max(1, prompt_chars // 3),
+                                               completion_tokens=max_out)
+            return float(pin + pout)
+        except Exception:  # noqa: BLE001 - unknown price: assume an expensive model
+            return (prompt_chars // 3) * 5e-6 + max_out * 25e-6
+
+    def check(self, model: str, prompt_chars: int, max_out: int) -> float:
+        est = self.estimate(model, prompt_chars, max_out)
+        if self.cap is not None and self.spent + est > self.cap:
+            raise BudgetExceeded(f"projected spend ${self.spent + est:.4f} would exceed cap ${self.cap:.2f} "
+                                 f"(spent ${self.spent:.4f}, next call {model} up to ${est:.4f})")
+        return est
+
+    def add(self, cost: float | None, fallback_estimate: float) -> None:
+        self.spent += cost if cost is not None else fallback_estimate
+
+
+class BudgetedLLM:
+    def __init__(self, inner, budget: Budget):
+        self.inner = inner
+        self.budget = budget
+        self.model = inner.model
+        self.last_usage = None
+
+    def complete(self, system: str, user: str) -> str:
+        max_out = getattr(self.inner, "max_tokens", None) or 4000
+        est = self.budget.check(self.model, len(system) + len(user), max_out)
+        try:
+            return self.inner.complete(system, user)
+        finally:
+            self.last_usage = getattr(self.inner, "last_usage", None)
+            if self.last_usage:
+                self.budget.add(self.last_usage.get("cost_usd"), est)

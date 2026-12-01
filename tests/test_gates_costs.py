@@ -111,6 +111,16 @@ def test_graph_logs_gate_and_llm_usage(tmp_path):
     assert gate_rows and gate_rows[0]["gate"] == "gemini-decision-1" and gate_rows[0]["input_tokens"] == 321
     assert out["cost"]["input_tokens"] >= 321
     assert FAKE_KEY not in (tmp_path / "costs.jsonl").read_text()
+    rev = out["reviews"][0]
+    assert rev["reviewer"].startswith("anthropic/") and rev["gate"]["scores"]["schema_ok"] == 0.95
+    assert any("schema_ok" in line for line in out["log"])  # scores visible in the run log
+
+
+def test_gate_input_shows_whole_small_files():
+    from de_team.gates import build_state_text
+
+    body = "x" * 5000 + "END_MARKER"
+    assert "END_MARKER" in build_state_text("t", "s", [{"path": "a.py", "content": body}], "n")
 
 
 def test_litellm_fallback_on_503(monkeypatch):
@@ -145,8 +155,10 @@ def test_litellm_non_retryable_error_raises(monkeypatch):
 def test_gemini_defaults_and_profile():
     cfg = load_config("config/agents.yaml")
     gem = [a for a in cfg.agents.values() if provider_family(a.model) == "gemini"]
-    assert gem and all(a.model == "gemini/gemini-3.5-flash-lite" for a in gem)
-    assert cfg.settings.fallbacks_for("gemini/gemini-3.5-flash-lite")[0] == "gemini/gemini-flash-lite-latest"
+    assert gem and all(a.model == "gemini/gemini-4-hydrogen" for a in gem)
+    assert cfg.settings.fallbacks_for("gemini/gemini-4-hydrogen") == [
+        "gemini/gemini-3.8-flash", "gemini/gemini-3.5-flash-lite",
+        "gemini/gemini-3.1-flash-lite", "gemini/gemini-2.5-flash-lite"]
     prof = load_config("config/agents.gemini-claude.yaml")
     assert prof.providers_in_use() == {"gemini", "anthropic"}
     for a in prof.agents.values():

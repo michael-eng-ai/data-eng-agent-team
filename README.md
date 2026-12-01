@@ -41,16 +41,18 @@ flowchart TD
 | lead | divide o pedido e roteia | `anthropic/claude-sonnet-5-5` | — |
 | etl | pipelines de ingestão/ETL em Python | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5-5` |
 | sql_dbt | SQL e modelos dbt | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5-5` |
-| data_quality | testes e qualidade de dados | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-opus-5-5` |
-| orchestration | DAGs Airflow / assets Dagster | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-opus-5-5` |
+| data_quality | testes e qualidade de dados | `gemini/gemini-4-hydrogen` | `anthropic/claude-opus-5-5` |
+| orchestration | DAGs Airflow / assets Dagster | `gemini/gemini-4-hydrogen` | `anthropic/claude-opus-5-5` |
 | cloud_infra | Terraform, Docker, cloud | `anthropic/claude-sonnet-5-5` | `openai/gpt-6.2-sol` |
-| docs | README, dicionário de dados, runbooks | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-sonnet-5-5` |
+| docs | README, dicionário de dados, runbooks | `gemini/gemini-4-hydrogen` | `anthropic/claude-sonnet-5-5` |
 
 Por que Claude revisa a maioria: no estudo [arXiv 2607.21656](https://arxiv.org/html/2607.21656), Claude revisando rascunhos do GPT subiu a taxa de acerto de 71,6% para 89,7%, enquanto GPT revisando Claude caiu de 91,4% para 82,8%. É um estudo pequeno (116 tarefas), então meça nas suas tarefas e ajuste. Qualquer modelo pode ser trocado por variável de ambiente (ex.: `ETL_MODEL=openrouter/deepseek/deepseek-v4-pro`).
 
-Os escritores Gemini usam `gemini-3.5-flash-lite`, que funciona no free tier. Se ele der 429/503, o time tenta na ordem `gemini-flash-lite-latest`, `gemini-3.1-flash-lite` e `gemini-2.5-flash-lite` (`GEMINI_FALLBACKS`). Os modelos Pro precisam de faturamento ativo.
+Os escritores Gemini começam pelo modelo mais novo com free tier, o `gemini-4-hydrogen`. Se ele der 429/503, o time passa na hora para `gemini-3.8-flash`, depois `gemini-3.5-flash-lite`, e só em último caso `gemini-3.1-flash-lite` e `gemini-2.5-flash-lite` (`GEMINI_FALLBACKS`). Não use argon/neon/carbon: não têm free tier. Os modelos Pro precisam de faturamento ativo. Regra do projeto: mesmo entre os modelos baratos, use sempre o **mais novo** de cada fabricante; `3.1` e `2.5` são só último recurso. No Claude, o fallback barato é o `claude-haiku-5-5` (`ANTHROPIC_FALLBACKS`).
 
-**Só tem chave Gemini + Anthropic (sem OpenAI)?** Use o perfil `config/agents.gemini-claude.yaml`: todos os escritores são Gemini Flash-Lite e todos os revisores são Claude.
+**Teto de gasto:** `DE_TEAM_BUDGET_USD` (padrão no `.env.example`: 1,00). Antes de cada chamada, o time projeta o pior caso (prompt + máximo de tokens de saída) e para se o total passar do teto. O resultado diz `stopped: budget`.
+
+**Só tem chave Gemini + Anthropic (sem OpenAI)?** Use o perfil `config/agents.gemini-claude.yaml`: todos os escritores são Gemini (do mais novo para o mais antigo) e todos os revisores são Claude.
 
 ```bash
 DE_TEAM_CONFIG=config/agents.gemini-claude.yaml uv run de-team run "tarefa"

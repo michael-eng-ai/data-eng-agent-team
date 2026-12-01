@@ -61,8 +61,9 @@ def min_pass_from_env() -> float:
 
 
 def build_state_text(task: str, summary: str, files: list[dict] | list[str], review_notes: str,
-                     schema: str = "", max_file_chars: int = 1500, max_total: int = 14000) -> str:
-    """Compact text input: decision models lose accuracy on bloated input."""
+                     schema: str = "", max_file_chars: int = 8000, max_total: int = 40000) -> str:
+    """Input for the decision model. Big enough to show whole files (a 1.5k-char cut made Decision 1
+    answer completes_task ~low on files it could not fully see), small enough to stay focused."""
     parts = [f"TASK:\n{task[:2000]}", f"OUTPUT SUMMARY:\n{summary[:2000]}"]
     if schema:
         parts.append(f"WAREHOUSE SCHEMA:\n{schema[:4000]}")

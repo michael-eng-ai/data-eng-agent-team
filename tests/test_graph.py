@@ -146,3 +146,33 @@ def test_bad_lead_json_falls_back(tmp_path):
     _, graph, _ = make_team(tmp_path, responder)
     out = run_task(graph, "x", approver=lambda r: False)
     assert out["results"][0]["agent"] == "sql_dbt"
+
+
+def test_truncated_lead_reply_is_salvaged(tmp_path):
+    truncated = ('{"plan": "p", "assignments": [{"agent": "etl", "task": "ler o CSV"}, '
+                 '{"agent": "docs", "task": "README \\"curto\\""}, {"agent": "sql_dbt", "task": "modelo stg_ca')
+    seen = []
+
+    def responder(role, system, user):
+        if role == "lead":
+            return truncated
+        if role.startswith("reviewer"):
+            return APPROVE
+        seen.append(role)
+        return author([{"path": f"{role}/x.sql", "content": "select 1"}])
+
+    _, graph, _ = make_team(tmp_path, responder)
+    out = run_task(graph, "x", approver=lambda r: False)
+    assert seen == ["etl", "docs"]  # the cut-off third assignment is dropped, the two complete ones run
+    assert "salvaged 2" in out["plan"]
+
+
+def test_fallbacks_prefer_newest():
+    from de_team.config import load_config
+
+    for path in ("config/agents.yaml", "config/agents.gemini-claude.yaml"):
+        st = load_config(path).settings
+        assert st.fallbacks_for("anthropic/claude-sonnet-5-5") == ["anthropic/claude-haiku-5-5"]
+        gem = st.fallbacks_for("gemini/gemini-4-hydrogen")
+        assert gem[:2] == ["gemini/gemini-3.8-flash", "gemini/gemini-3.5-flash-lite"]
+        assert gem[-2:] == ["gemini/gemini-3.1-flash-lite", "gemini/gemini-2.5-flash-lite"]  # last resort only

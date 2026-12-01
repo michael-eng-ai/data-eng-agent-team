@@ -8,3 +8,8 @@ os.chdir(ROOT)
 for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "TYPESAFE_API_KEY",
           "JEV_API_KEY"):
     os.environ.pop(k, None)
+# Tests must not depend on the developer's shell: drop model/gate/config overrides.
+for k in list(os.environ):
+    if k.endswith(("_MODEL", "_REVIEWER", "_FALLBACKS")) or k.startswith("DE_TEAM_") or k in (
+            "QUALITY_GATE", "GATE_MIN_PASS", "JEV_MIN_PASS", "GEMINI_DECISION_PRICE_PER_M"):
+        os.environ.pop(k, None)
