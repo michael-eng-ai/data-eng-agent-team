@@ -13,7 +13,6 @@ Code owns the threshold (JEV_MIN_PASS). Agent output is untrusted input; Jev is 
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -27,18 +26,20 @@ class GateResult:
     passed: bool
     scores: dict[str, float] = field(default_factory=dict)
     reason: str = ""
+    usage: dict | list | None = None
 
 
 class JudgeGate(Protocol):
     enabled: bool
 
-    def judge(self, task: str, summary: str, files: list[str], review_notes: str) -> GateResult: ...
+    def judge(self, task: str, summary: str, files: list, review_notes: str, schema: str = "") -> GateResult: ...
 
 
 class NullGate:
     enabled = False
+    name = "none"
 
-    def judge(self, task, summary, files, review_notes) -> GateResult:
+    def judge(self, task, summary, files, review_notes, schema: str = "") -> GateResult:
         return GateResult(passed=True, reason="jev disabled")
 
 
@@ -56,15 +57,20 @@ QUESTIONS = {
 
 class JevGate:
     enabled = True
+    name = "jev"
 
     def __init__(self, api_key: str, model: str = "jev-latest", min_pass: float = 0.7,
                  client: httpx.Client | None = None, timeout: float = 20.0):
-        self.api_key = api_key
+        self._key = api_key
         self.model = model
         self.min_pass = min_pass
         self.client = client or httpx.Client(timeout=timeout)
 
-    def judge(self, task, summary, files, review_notes) -> GateResult:
+    def __repr__(self) -> str:  # never show the key
+        return f"JevGate(model={self.model!r}, min_pass={self.min_pass})"
+
+    def judge(self, task, summary, files, review_notes, schema: str = "") -> GateResult:
+        files = [f.get("path") if isinstance(f, dict) else f for f in files]
         # Compact state: docs warn accuracy drops when the state is bloated.
         state = {
             "task": task[:2000],
@@ -74,20 +80,19 @@ class JevGate:
         }
         resp = self.client.post(
             JEV_URL,
-            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"},
             json={"model": self.model, "state": state, "questions": QUESTIONS},
         )
-        resp.raise_for_status()
-        answers = resp.json().get("answers", {})
+        if resp.status_code >= 400:
+            raise RuntimeError(f"TypeSafe API HTTP {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+        answers = data.get("answers", {})
+        u = data.get("usage") or {}
+        usage = {"gate": "jev", "model": data.get("model", self.model),
+                 "input_tokens": int(u.get("input_tokens") or 0), "output_tokens": int(u.get("output_tokens") or 0),
+                 "cost_usd": None}
         scores = {k: float(v.get("noul", 0.0)) for k, v in answers.items() if isinstance(v, dict)}
         failing = [k for k in QUESTIONS if scores.get(k, 0.0) < self.min_pass]
         if failing:
-            return GateResult(False, scores, "Jev gate below threshold for: " + ", ".join(failing))
-        return GateResult(True, scores, "ok")
-
-
-def gate_from_env() -> JudgeGate:
-    key = os.environ.get("TYPESAFE_API_KEY") or os.environ.get("JEV_API_KEY")
-    if not key:
-        return NullGate()
-    return JevGate(key, os.environ.get("JEV_MODEL", "jev-latest"), float(os.environ.get("JEV_MIN_PASS", "0.7")))
+            return GateResult(False, scores, "Jev gate below threshold for: " + ", ".join(failing), usage)
+        return GateResult(True, scores, "ok", usage)

@@ -58,6 +58,14 @@ class Settings(BaseModel):
     max_rework: int = 2
     temperature: float = 0.2
     require_human_approval_for_destructive: bool = True
+    # vendor family -> comma-separated fallback models tried on 429/503 (same vendor only)
+    fallbacks: dict[str, str] = Field(default_factory=dict)
+
+    def fallbacks_for(self, model: str) -> list[str]:
+        fam = provider_family(model)
+        raw = self.fallbacks.get(fam, "")
+        out = [m.strip() for m in raw.split(",") if m.strip()]
+        return [m for m in out if provider_family(m) == fam and m != model]
 
 
 class AgentSpec(BaseModel):

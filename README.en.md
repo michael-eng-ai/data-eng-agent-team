@@ -7,7 +7,8 @@ An AI agent team for **data engineering** where **every piece of work is reviewe
 - **LangGraph** drives the flow (lead → specialist → deterministic checks → reviewer → rework → human approval).
 - **LiteLLM** gives you Anthropic, OpenAI, Gemini, OpenRouter and Ollama (local); switch models in `agents.yaml` or `.env`.
 - **Cross-provider review is enforced**: the app **refuses to start** if an agent's reviewer is from the same provider family as its author (`openrouter/anthropic/...` counts as Anthropic).
-- **Jev (TypeSafe)** is an optional second quality gate, enabled only when `TYPESAFE_API_KEY` is set.
+- **Second quality gate**: **Gemini Decision 1** (free on the Gemini free tier) answers yes/no questions after the reviewer approves. **Jev (TypeSafe)** stays optional.
+- **Cost log**: every model and gate call goes to `workspace/runs/costs.jsonl`.
 
 ## Flow
 
@@ -18,7 +19,7 @@ flowchart TD
   N --> A[Specialist author]
   A --> C[Deterministic checks: Python/SQL/YAML syntax, secrets, destructive ops]
   C -- fail --> RW[Rework with feedback]
-  C -- ok --> R[Reviewer on ANOTHER provider + optional Jev]
+  C -- ok --> R[Reviewer on ANOTHER provider + Gemini Decision 1 / Jev]
   R -- request changes --> RW
   RW -- up to 2x --> A
   RW -. budget exhausted .-> X[Rejected, nothing written]
@@ -40,12 +41,20 @@ flowchart TD
 | lead | plans and routes | `anthropic/claude-sonnet-5-5` | — |
 | etl | Python ingestion/ETL | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5-5` |
 | sql_dbt | SQL and dbt models | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5-5` |
-| data_quality | data tests and quality | `gemini/gemini-pro-latest` | `anthropic/claude-opus-5-5` |
-| orchestration | Airflow DAGs / Dagster assets | `gemini/gemini-pro-latest` | `anthropic/claude-opus-5-5` |
+| data_quality | data tests and quality | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-opus-5-5` |
+| orchestration | Airflow DAGs / Dagster assets | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-opus-5-5` |
 | cloud_infra | Terraform, Docker, cloud | `anthropic/claude-sonnet-5-5` | `openai/gpt-6.2-sol` |
-| docs | READMEs, data dictionaries, runbooks | `gemini/gemini-pro-latest` | `anthropic/claude-sonnet-5-5` |
+| docs | READMEs, data dictionaries, runbooks | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-sonnet-5-5` |
 
 Why Claude reviews most work: in [arXiv 2607.21656](https://arxiv.org/html/2607.21656), Claude reviewing GPT drafts raised the pass rate from 71.6% to 89.7%, while GPT reviewing Claude drafts dropped it from 91.4% to 82.8%. Small study (116 tasks): measure on your own work. Every model is overridable by env var (e.g. `ETL_MODEL=openrouter/deepseek/deepseek-v4-pro`).
+
+Gemini writers use `gemini-3.5-flash-lite`, which works on the free tier. On 429/503 the team tries, in order, `gemini-flash-lite-latest`, `gemini-3.1-flash-lite` and `gemini-2.5-flash-lite` (`GEMINI_FALLBACKS`). Pro models need billing.
+
+**Only Gemini + Anthropic keys (no OpenAI)?** Use `config/agents.gemini-claude.yaml`: every writer is Gemini Flash-Lite and every reviewer is Claude.
+
+```bash
+DE_TEAM_CONFIG=config/agents.gemini-claude.yaml uv run de-team run "task"
+```
 
 ## Quickstart
 
@@ -83,9 +92,39 @@ uv run de-team run --mock "daily Airflow DAG"
 - **Secrets**: hard-coded keys in generated code fail the checks. `.env` is git-ignored.
 - The web UI has no login: compose binds it to `127.0.0.1` only.
 
-## Jev (optional)
+## Second quality gate (Gemini Decision 1 / Jev)
 
-With `TYPESAFE_API_KEY` set, after the reviewer approves, Jev answers two yes/no (`noul`) questions: `completes_task` and `safe_to_apply`. Anything below `JEV_MIN_PASS` (default 0.7) goes back for rework. The integration follows the official docs (`POST https://api.typesafe.ai/v1/systemone`). Jev decides; it does not write or plan. If its API fails, the reviewer's approval stands and the error is logged.
+After the cross-provider reviewer approves, a decision model answers typed questions about the work, each with a probability from 0 to 1:
+
+- `completes_task`: does the work complete the task?
+- `safe_to_apply`: is it safe to apply (no accidental data loss, no hard-coded secrets)?
+- `schema_ok`: do the tables and columns it uses exist in the warehouse schema?
+- `no_destructive_unapproved`: does no destructive operation run without human approval?
+
+Anything below `GATE_MIN_PASS` (default 0.7; `JEV_MIN_PASS` also works) goes back for rework.
+
+| `QUALITY_GATE` | Behaviour |
+|---|---|
+| `auto` (default) | Gemini Decision 1 if `GEMINI_API_KEY` is set; else Jev if `TYPESAFE_API_KEY`; else none |
+| `gemini_decision` | Gemini Decision 1 only |
+| `jev` | Jev only |
+| `both` | both must pass |
+| `none` | off |
+
+- **Gemini Decision 1**: `POST https://generativelanguage.googleapis.com/v1beta/decisions` (beta API), model `gemini-decision-1`, with the key in the `x-goog-api-key` header so it never appears in URLs or logs. The free tier is free of charge, but Google may use free-tier data to improve its products. The paid tier is US$0.10 per 1M input tokens, and output is always 0 tokens. Set `GEMINI_DECISION_PRICE_PER_M=0.10` on the paid tier.
+- **Jev (TypeSafe)**: optional, `POST https://api.typesafe.ai/v1/systemone` with `noul` questions.
+- Decision models **cannot write or extract text**: they only decide. If the gate API fails, the reviewer's approval stands and the error is logged.
+- **Future, not implemented**: models like Liquid d1.2 / d1.2-ultra can *read* values out of text (with spans), which Decision 1 cannot. They could be added as an extractor.
+
+## Cost
+
+Every call (writers, reviewers, lead and gate) is written to `workspace/runs/costs.jsonl` with model, tokens and an estimated cost from LiteLLM's list prices. On the free tier the real cost is zero. Decision 1 cost uses `GEMINI_DECISION_PRICE_PER_M`. `de-team run` prints the total at the end.
+
+Tiny real smoke test (spends a few tokens, uses only the keys you have, never prints keys):
+
+```bash
+uv run python scripts/smoke.py
+```
 
 ## Configuration
 
@@ -104,7 +143,8 @@ uv run ruff check src tests
 
 - Cross-model review is a useful signal, not proof. Tests and deterministic checks matter more.
 - Specialists produce files; they do not get a free-form tool loop (on purpose, for safety).
-- Default model ids exist in LiteLLM's catalog as of Nov 2026 but change fast: override them in `.env`.
+- Default model ids exist in LiteLLM's catalog as of Dec 2026 but change fast: override them in `.env`.
+- Parameters a model does not accept (e.g. `temperature` on Gemini 3.5 and Claude 5.5) are dropped automatically.
 
 MIT license.
 

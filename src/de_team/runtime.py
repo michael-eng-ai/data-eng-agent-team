@@ -10,8 +10,9 @@ from dotenv import load_dotenv
 from langgraph.types import Command
 
 from .config import load_config
+from .costs import CostLog, summarize
+from .gates import gate_from_env
 from .graph import Team, new_run
-from .jev import gate_from_env
 from .llm import FakeLLM, LiteLLMClient, default_fake_responder
 from .tools.sql import ReadOnlySQL, create_sample_warehouse
 from .tools.workspace import Workspace
@@ -35,9 +36,17 @@ def build_team(config_path: str = "config/agents.yaml", mock: bool | None = None
             return FakeLLM(model, role, default_fake_responder)
     else:
         def factory(model, role):
-            return LiteLLMClient(model, cfg.settings.temperature)
-    team = Team(cfg=cfg, llm_factory=factory, workspace=ws, schema=schema, gate=gate_from_env())
+            return LiteLLMClient(model, cfg.settings.temperature, cfg.settings.fallbacks_for(model))
+    gate = gate_from_env() if not mock else _mock_gate()
+    team = Team(cfg=cfg, llm_factory=factory, workspace=ws, schema=schema, gate=gate,
+                cost_log=CostLog(ws.root / "runs" / "costs.jsonl"))
     return team, team.build()
+
+
+def _mock_gate():
+    from .jev import NullGate
+
+    return NullGate()  # mock runs never call real gate APIs
 
 
 def pending_interrupt(graph, config) -> dict | None:
@@ -56,4 +65,5 @@ def run_task(graph, task: str, approver: Callable[[dict], bool]) -> dict:
         graph.invoke(Command(resume={"approve": bool(approver(req))}), config)
     final = graph.get_state(config).values
     return {"run_id": final.get("run_id"), "plan": final.get("plan"), "results": final.get("results", []),
-            "log": final.get("log", [])}
+            "log": final.get("log", []), "usage": final.get("usage", []),
+            "cost": summarize(final.get("usage", []))}

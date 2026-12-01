@@ -1,0 +1,182 @@
+"""Second quality gate after the cross-provider reviewer approves.
+
+Decision models answer typed questions (noul = yes/no probability, choice, score). They cannot write or
+extract free text, so they gate; the LLM agents still do the work. Code owns the threshold.
+
+Gates:
+- GeminiDecisionGate (default when GEMINI_API_KEY is set): Gemini Decision 1, Decisions API (beta).
+  Verified from https://aistudio.google.com/docs/models/gemini-decision-1 and
+  https://aistudio.google.com/api-reference/decisions (Dec 2026):
+    POST https://generativelanguage.googleapis.com/v1beta/decisions
+    header x-goog-api-key: $GEMINI_API_KEY   (we use the header, so the key never appears in URLs/logs)
+    body {"model": "gemini-decision-1", "input": <text>, "questions": {id: {"type": "noul"|"choice"|"score",
+          "instructions": ..., "criteria": ...}}}
+    reply {"answers": {id: {"type": "noul", "noul": p, "confidence": c}}, "usage": {"total_input_tokens": n,
+           "total_output_tokens": 0, ...}}
+  Price: free tier free of charge (Google may use free-tier data to improve products); paid $0.10 / 1M input.
+- JevGate (TypeSafe), optional, see jev.py.
+
+QUALITY_GATE env: auto (default) | gemini_decision | jev | both | none
+  auto = Gemini Decision 1 if GEMINI_API_KEY, else Jev if TYPESAFE_API_KEY, else none.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import httpx
+
+from .jev import GateResult, JevGate, JudgeGate, NullGate
+
+DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
+DECISION_PRICE_PER_M = float(os.environ.get("GEMINI_DECISION_PRICE_PER_M", "0"))  # 0 = free tier
+
+DECISION_QUESTIONS = {
+    "completes_task": {
+        "type": "noul",
+        "instructions": "The proposed output fully addresses the task described in the input.",
+    },
+    "safe_to_apply": {
+        "type": "noul",
+        "instructions": "Applying the proposed files is safe: no data is deleted or overwritten by accident "
+                        "and no secrets are hard-coded.",
+    },
+    "schema_ok": {
+        "type": "noul",
+        "instructions": "Every table and column the proposed SQL or code reads exists in the warehouse schema "
+                        "given in the input, or is created by the proposed files themselves.",
+    },
+    "no_destructive_unapproved": {
+        "type": "noul",
+        "instructions": "The proposed output does not run any destructive operation (DROP, DELETE, TRUNCATE, "
+                        "terraform destroy/apply, dbt run against production) without leaving it for explicit "
+                        "human approval.",
+    },
+}
+
+
+def min_pass_from_env() -> float:
+    return float(os.environ.get("GATE_MIN_PASS") or os.environ.get("JEV_MIN_PASS") or "0.7")
+
+
+def build_state_text(task: str, summary: str, files: list[dict] | list[str], review_notes: str,
+                     schema: str = "", max_file_chars: int = 1500, max_total: int = 14000) -> str:
+    """Compact text input: decision models lose accuracy on bloated input."""
+    parts = [f"TASK:\n{task[:2000]}", f"OUTPUT SUMMARY:\n{summary[:2000]}"]
+    if schema:
+        parts.append(f"WAREHOUSE SCHEMA:\n{schema[:4000]}")
+    used = sum(len(p) for p in parts)
+    for f in files:
+        if isinstance(f, dict):
+            block = f"FILE {f.get('path')}:\n{str(f.get('content', ''))[:max_file_chars]}"
+        else:
+            block = f"FILE {f}"
+        if used + len(block) > max_total:
+            parts.append("(more files omitted)")
+            break
+        parts.append(block)
+        used += len(block)
+    parts.append(f"REVIEWER NOTES:\n{review_notes[:1000]}")
+    return "\n\n".join(parts)
+
+
+class GeminiDecisionGate:
+    enabled = True
+    name = "gemini-decision-1"
+
+    def __init__(self, api_key: str, model: str = "gemini-decision-1", min_pass: float = 0.7,
+                 client: httpx.Client | None = None, timeout: float = 30.0,
+                 questions: dict | None = None):
+        self._key = api_key
+        self.model = model
+        self.min_pass = min_pass
+        self.client = client or httpx.Client(timeout=timeout)
+        self.questions = questions or DECISION_QUESTIONS
+
+    def __repr__(self) -> str:  # never show the key
+        return f"GeminiDecisionGate(model={self.model!r}, min_pass={self.min_pass})"
+
+    def judge(self, task, summary, files, review_notes, schema: str = "") -> GateResult:
+        body = {"model": self.model, "input": build_state_text(task, summary, files, review_notes, schema),
+                "questions": self.questions}
+        resp = self.client.post(DECISIONS_URL, headers={"x-goog-api-key": self._key,
+                                                        "Content-Type": "application/json"},
+                                content=json.dumps(body))
+        if resp.status_code >= 400:
+            # do not echo request (it has the key header); body of the error is safe to show
+            raise RuntimeError(f"Gemini Decisions API HTTP {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+        fb = data.get("prompt_feedback") or data.get("promptFeedback") or {}
+        if fb.get("block_reason"):
+            return GateResult(False, {}, f"input blocked by Gemini: {fb.get('block_reason')}",
+                              usage=self._usage(data))
+        answers = data.get("answers", {})
+        scores = {}
+        for qid, q in self.questions.items():
+            a = answers.get(qid) or {}
+            if q["type"] == "noul":
+                scores[qid] = float(a.get("noul", 0.0))
+            else:  # choice/score: use confidence of the winning outcome
+                scores[qid] = float(a.get("confidence", 0.0))
+        failing = [k for k, v in scores.items() if v < self.min_pass]
+        reason = ("Gemini Decision 1 below threshold for: " + ", ".join(failing)) if failing else "ok"
+        return GateResult(not failing, scores, reason, usage=self._usage(data))
+
+    def _usage(self, data: dict) -> dict:
+        u = data.get("usage") or {}
+        tin = int(u.get("total_input_tokens") or 0)
+        return {"gate": self.name, "model": self.model, "input_tokens": tin,
+                "output_tokens": int(u.get("total_output_tokens") or 0),
+                "cost_usd": round(tin / 1_000_000 * DECISION_PRICE_PER_M, 8)}
+
+
+class CompositeGate:
+    """All gates must pass (used for QUALITY_GATE=both)."""
+
+    enabled = True
+
+    def __init__(self, gates: list[JudgeGate]):
+        self.gates = gates
+        self.name = "+".join(getattr(g, "name", type(g).__name__) for g in gates)
+
+    def judge(self, task, summary, files, review_notes, schema: str = "") -> GateResult:
+        scores, reasons, usage, ok = {}, [], [], True
+        for g in self.gates:
+            r = g.judge(task, summary, files, review_notes, schema)
+            scores.update({f"{getattr(g, 'name', 'gate')}.{k}": v for k, v in r.scores.items()})
+            if r.usage:
+                usage.append(r.usage)
+            if not r.passed:
+                ok = False
+                reasons.append(r.reason)
+        return GateResult(ok, scores, "; ".join(reasons) or "ok", usage=usage)
+
+
+def gate_from_env() -> JudgeGate:
+    mode = os.environ.get("QUALITY_GATE", "auto").strip().lower()
+    gkey = os.environ.get("GEMINI_API_KEY")
+    jkey = os.environ.get("TYPESAFE_API_KEY") or os.environ.get("JEV_API_KEY")
+    mp = min_pass_from_env()
+
+    def gem():
+        return GeminiDecisionGate(gkey, os.environ.get("GEMINI_DECISION_MODEL", "gemini-decision-1"), mp)
+
+    def jev():
+        return JevGate(jkey, os.environ.get("JEV_MODEL", "jev-latest"), mp)
+
+    if mode == "none":
+        return NullGate()
+    if mode == "gemini_decision":
+        return gem() if gkey else NullGate()
+    if mode == "jev":
+        return jev() if jkey else NullGate()
+    if mode == "both":
+        gates = ([gem()] if gkey else []) + ([jev()] if jkey else [])
+        return CompositeGate(gates) if len(gates) > 1 else (gates[0] if gates else NullGate())
+    # auto
+    if gkey:
+        return gem()
+    if jkey:
+        return jev()
+    return NullGate()

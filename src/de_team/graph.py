@@ -1,6 +1,6 @@
 """LangGraph workflow:
 
-lead -> next -> author -> checks -> review (cross-provider, + optional Jev gate)
+lead -> next -> author -> checks -> review (cross-provider, + decision gate: Gemini Decision 1 / Jev)
                  ^          |            |
                  |          +--rework----+   (max_rework, shared by checks and review)
                  |                       v
@@ -22,6 +22,7 @@ from langgraph.types import interrupt
 from . import prompts
 from .checks import check_artifacts
 from .config import TeamConfig, provider_family
+from .costs import CostLog
 from .jev import JudgeGate, NullGate
 from .llm import LLM, parse_json
 from .tools.git_tools import commit_on_branch
@@ -42,6 +43,7 @@ class TeamState(TypedDict, total=False):
     results: list[dict]
     log: list[str]
     approved: bool
+    usage: list[dict]
 
 
 LLMFactory = Callable[[str, str], LLM]  # (model, role) -> LLM
@@ -55,10 +57,17 @@ class Team:
     schema: str = "(none)"
     gate: JudgeGate = field(default_factory=NullGate)
     git_commit: bool = True
+    cost_log: CostLog = field(default_factory=lambda: CostLog(None))
 
     # ---------- helpers ----------
     def _log(self, state: TeamState, msg: str) -> list[str]:
         return [*state.get("log", []), msg]
+
+    def _usage(self, state: TeamState, role: str, kind: str, usage) -> list[dict]:
+        out = list(state.get("usage", []))
+        for u in ([usage] if isinstance(usage, dict) else (usage or [])):
+            out.append(self.cost_log.record(state.get("run_id", "?"), role, kind, u))
+        return out
 
     # ---------- nodes ----------
     def lead(self, state: TeamState) -> dict:
@@ -76,6 +85,7 @@ class Team:
             first = "sql_dbt" if "sql_dbt" in self.cfg.agents else next(iter(self.cfg.agents))
             assignments = [{"agent": first, "task": state["task"]}]
         return {"plan": plan, "queue": assignments, "results": state.get("results", []),
+                "usage": self._usage(state, "lead", "llm", getattr(llm, "last_usage", None)),
                 "log": self._log(state, f"lead: {len(assignments)} assignment(s) -> "
                                         + ", ".join(a["agent"] for a in assignments))}
 
@@ -104,7 +114,8 @@ class Team:
             out = {"summary": f"invalid reply: {e}", "files": [], "commands": []}
         out.setdefault("files", [])
         out.setdefault("commands", [])
-        return {"output": out, "log": self._log(state, f"{spec.name} ({spec.model}) wrote "
+        return {"output": out, "usage": self._usage(state, spec.name, "llm", getattr(llm, "last_usage", None)),
+                "log": self._log(state, f"{spec.name} ({spec.model}) wrote "
                                                       f"{len(out['files'])} file(s), attempt {state.get('rework', 0) + 1}")}
 
     def checks(self, state: TeamState) -> dict:
@@ -127,18 +138,26 @@ class Team:
             rv = {"verdict": "request_changes", "blocking_issues": [f"reviewer reply unusable: {e}"]}
         verdict = "approve" if str(rv.get("verdict", "")).lower() == "approve" else "request_changes"
         issues = [str(i) for i in rv.get("blocking_issues", []) or []]
+        usage = self._usage(state, f"reviewer:{cur['agent']}", "llm", getattr(llm, "last_usage", None))
         if verdict == "approve" and self.gate.enabled:
+            gname = getattr(self.gate, "name", "gate")
             try:
-                g = self.gate.judge(cur["task"], str(state["output"].get("summary", "")),
-                                    [str(f.get("path")) for f in state["output"].get("files", [])],
-                                    str(rv.get("notes", "")))
-                rv["jev"] = {"passed": g.passed, "scores": g.scores, "reason": g.reason}
+                files = [f for f in state["output"].get("files", []) if isinstance(f, dict)]
+                g = self.gate.judge(cur["task"], str(state["output"].get("summary", "")), files,
+                                    str(rv.get("notes", "")), self.schema)
+                rv["gate"] = {"name": gname, "passed": g.passed, "scores": g.scores, "reason": g.reason}
+                usage = self._usage({**state, "usage": usage}, f"gate:{cur['agent']}", "gate", g.usage)
                 if not g.passed:
                     verdict, issues = "request_changes", issues + [g.reason]
             except Exception as e:  # gate outage must not silently approve or block forever
-                rv["jev"] = {"passed": None, "error": str(e)[:300]}
+                rv["gate"] = {"name": gname, "passed": None, "error": str(e)[:300]}
         rv["verdict"], rv["blocking_issues"], rv["reviewer_model"] = verdict, issues, spec.reviewer
-        return {"review": rv, "log": self._log(state, f"review by {spec.reviewer}: {verdict}"
+        gate_note = ""
+        if rv.get("gate"):
+            gate_note = f" | gate {rv['gate']['name']}: " + ("error" if rv["gate"]["passed"] is None
+                                                            else "pass" if rv["gate"]["passed"] else "fail")
+        return {"review": rv, "usage": usage,
+                "log": self._log(state, f"review by {spec.reviewer}: {verdict}{gate_note}"
                                                      + (f" ({len(issues)} issue(s))" if issues else ""))}
 
     def rework(self, state: TeamState) -> dict:
@@ -230,5 +249,5 @@ class Team:
 
 def new_run(task: str) -> tuple[dict, dict]:
     run_id = uuid.uuid4().hex[:8]
-    return ({"run_id": run_id, "task": task, "results": [], "log": []},
+    return ({"run_id": run_id, "task": task, "results": [], "log": [], "usage": []},
             {"configurable": {"thread_id": run_id}, "recursion_limit": 200})

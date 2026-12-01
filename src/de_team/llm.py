@@ -15,24 +15,63 @@ class LLM(Protocol):
     def complete(self, system: str, user: str) -> str: ...
 
 
+RETRYABLE_HINTS = ("rate", "429", "503", "overload", "unavailable", "not found", "404", "quota")
+
+
 class LiteLLMClient:
-    def __init__(self, model: str, temperature: float = 0.2):
+    """Calls `model`, then each fallback (same vendor) on rate-limit/unavailable errors.
+    After each call `last_usage` holds {model, input_tokens, output_tokens, cost_usd}."""
+
+    def __init__(self, model: str, temperature: float = 0.2, fallbacks: list[str] | None = None,
+                 max_tokens: int | None = None):
         self.model = model
         self.temperature = temperature
+        self.fallbacks = [f for f in (fallbacks or []) if f and f != model]
+        self.max_tokens = max_tokens
+        self.last_usage: dict | None = None
 
     def complete(self, system: str, user: str) -> str:
         import litellm  # imported lazily: heavy import
 
-        kwargs = {}
-        if self.model.startswith("ollama/") and os.environ.get("OLLAMA_BASE_URL"):
-            kwargs["api_base"] = os.environ["OLLAMA_BASE_URL"]
-        resp = litellm.completion(
-            model=self.model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            temperature=self.temperature,
-            **kwargs,
-        )
-        return resp.choices[0].message.content or ""
+        # newer models (e.g. Gemini 3.5, Claude 5.5) reject `temperature`; drop unsupported params
+        litellm.drop_params = True
+        errors = []
+        for model in [self.model, *self.fallbacks]:
+            kwargs = {}
+            if model.startswith("ollama/") and os.environ.get("OLLAMA_BASE_URL"):
+                kwargs["api_base"] = os.environ["OLLAMA_BASE_URL"]
+            if self.max_tokens:
+                kwargs["max_tokens"] = self.max_tokens
+            try:
+                resp = litellm.completion(
+                    model=model,
+                    messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                    temperature=self.temperature,
+                    **kwargs,
+                )
+            except Exception as e:  # noqa: BLE001 - provider errors vary; decide by message
+                msg = str(e).lower()
+                errors.append(f"{model}: {type(e).__name__}")
+                if any(h in msg for h in RETRYABLE_HINTS) and model != ([self.model, *self.fallbacks])[-1]:
+                    continue
+                raise
+            self.last_usage = usage_from_response(resp, model)
+            return resp.choices[0].message.content or ""
+        raise RuntimeError("all models failed: " + "; ".join(errors))
+
+
+def usage_from_response(resp, model: str) -> dict:
+    u = getattr(resp, "usage", None)
+    tin = int(getattr(u, "prompt_tokens", 0) or 0) if u else 0
+    tout = int(getattr(u, "completion_tokens", 0) or 0) if u else 0
+    cost = None
+    try:
+        import litellm
+
+        cost = float(litellm.completion_cost(completion_response=resp))
+    except Exception:  # noqa: BLE001 - unknown price for this model
+        cost = None
+    return {"model": model, "input_tokens": tin, "output_tokens": tout, "cost_usd": cost}
 
 
 class FakeLLM:
@@ -43,6 +82,7 @@ class FakeLLM:
         self.role = role
         self.responder = responder
         self.calls: list[tuple[str, str]] = []
+        self.last_usage: dict | None = None
 
     def complete(self, system: str, user: str) -> str:
         self.calls.append((system, user))

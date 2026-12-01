@@ -17,7 +17,9 @@ app = FastAPI(title="de-team")
 
 @lru_cache(maxsize=1)
 def _graph():
-    return build_team()[1]
+    import os
+
+    return build_team(os.environ.get("DE_TEAM_CONFIG", "config/agents.yaml"))[1]
 
 
 class RunIn(BaseModel):

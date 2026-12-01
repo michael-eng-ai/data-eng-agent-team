@@ -8,18 +8,24 @@
 # Defaults follow the asymmetric finding of arXiv 2607.21656: Claude reviewing GPT drafts helped a lot;
 # GPT reviewing Claude drafts helped less, so most authors are GPT/Gemini reviewed by Claude, and the
 # one Claude author (cloud_infra) is reviewed by GPT. Measure on your own tasks and adjust.
+# Gemini writers default to gemini-3.5-flash-lite (works on the free tier; Pro needs billing).
+# Only Gemini + Anthropic keys? Use config/agents.gemini-claude.yaml (DE_TEAM_CONFIG or --config).
 
 settings:
   max_rework: 2              # reviewer/check rejections allowed before the task is marked rejected
   temperature: 0.2
   require_human_approval_for_destructive: true
+  # Tried in order when a model returns 429/503/not-found. Same vendor only (keeps the cross-provider rule).
+  fallbacks:
+    gemini: "${GEMINI_FALLBACKS:-gemini/gemini-flash-lite-latest,gemini/gemini-3.1-flash-lite,gemini/gemini-2.5-flash-lite}"
+    anthropic: "${ANTHROPIC_FALLBACKS:-anthropic/claude-sonnet-5-5,anthropic/claude-haiku-4-5}"
 
 models:
   claude_author: "${CLAUDE_AUTHOR_MODEL:-anthropic/claude-sonnet-5-5}"
   claude_reviewer: "${REVIEWER_STRONG_MODEL:-anthropic/claude-opus-5-5}"
   gpt_author: "${GPT_AUTHOR_MODEL:-openai/gpt-6.2-sol}"
   gpt_reviewer: "${GPT_REVIEWER_MODEL:-openai/gpt-6.2-sol}"
-  gemini_author: "${GEMINI_AUTHOR_MODEL:-gemini/gemini-pro-latest}"
+  gemini_author: "${GEMINI_AUTHOR_MODEL:-gemini/gemini-3.5-flash-lite}"   # free tier OK
 
 lead:
   model: "${LEAD_MODEL:-anthropic/claude-sonnet-5-5}"
@@ -35,11 +41,11 @@ agents:
     reviewer: "${SQL_DBT_REVIEWER:-anthropic/claude-opus-5-5}"
   data_quality:
     description: "Designs data tests: dbt tests, great-expectations style checks, freshness, anomalies."
-    model: "${DATA_QUALITY_MODEL:-gemini/gemini-pro-latest}"
+    model: "${DATA_QUALITY_MODEL:-gemini/gemini-3.5-flash-lite}"
     reviewer: "${DATA_QUALITY_REVIEWER:-anthropic/claude-opus-5-5}"
   orchestration:
     description: "Writes Airflow DAGs or Dagster assets/jobs with retries, schedules and alerts."
-    model: "${ORCHESTRATION_MODEL:-gemini/gemini-pro-latest}"
+    model: "${ORCHESTRATION_MODEL:-gemini/gemini-3.5-flash-lite}"
     reviewer: "${ORCHESTRATION_REVIEWER:-anthropic/claude-opus-5-5}"
   cloud_infra:
     description: "Terraform / Docker / cloud infra for data platforms (GCP, AWS, Azure, Snowflake, Databricks)."
@@ -47,5 +53,5 @@ agents:
     reviewer: "${CLOUD_INFRA_REVIEWER:-openai/gpt-6.2-sol}"
   docs:
     description: "Writes READMEs, data dictionaries, runbooks and architecture notes (pt-BR or English)."
-    model: "${DOCS_MODEL:-gemini/gemini-pro-latest}"
+    model: "${DOCS_MODEL:-gemini/gemini-3.5-flash-lite}"
     reviewer: "${DOCS_REVIEWER:-anthropic/claude-sonnet-5-5}"

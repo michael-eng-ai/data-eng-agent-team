@@ -11,7 +11,7 @@ app = typer.Typer(add_completion=False, help="Data-engineering agent team (cross
 
 
 @app.command("check-config")
-def check_config(config: str = "config/agents.yaml", mock: bool = typer.Option(False, "--mock")):
+def check_config(config: str = typer.Option(os.environ.get("DE_TEAM_CONFIG", "config/agents.yaml"), "--config"), mock: bool = typer.Option(False, "--mock")):
     """Validate agents.yaml (cross-provider rule) and API keys."""
     from dotenv import load_dotenv
 
@@ -27,12 +27,15 @@ def check_config(config: str = "config/agents.yaml", mock: bool = typer.Option(F
     for a in cfg.agents.values():
         typer.echo(f"{a.name:14} author={a.model} [{provider_family(a.model)}]  "
                    f"reviewer={a.reviewer} [{provider_family(a.reviewer)}]")
-    gate = "on" if (os.environ.get("TYPESAFE_API_KEY") or os.environ.get("JEV_API_KEY")) else "off"
-    typer.secho(f"OK - cross-provider rule satisfied. Jev gate: {gate}", fg="green")
+    from .gates import gate_from_env
+
+    gate = gate_from_env()
+    gname = getattr(gate, "name", "none") if gate.enabled else "off"
+    typer.secho(f"OK - cross-provider rule satisfied. Quality gate: {gname}", fg="green")
 
 
 @app.command()
-def run(task: str, config: str = "config/agents.yaml", mock: bool = typer.Option(False, "--mock"),
+def run(task: str, config: str = typer.Option(os.environ.get("DE_TEAM_CONFIG", "config/agents.yaml"), "--config"), mock: bool = typer.Option(False, "--mock"),
         yes: bool = typer.Option(False, "--yes", help="auto-approve destructive changes (careful)"),
         as_json: bool = typer.Option(False, "--json")):
     """Run the team on a task."""
@@ -58,6 +61,10 @@ def run(task: str, config: str = "config/agents.yaml", mock: bool = typer.Option
         typer.secho(f"{r['agent']}: {r['status']}", fg=color)
         for f in r.get("files", []) or []:
             typer.echo(f"    {f}")
+    c = out.get("cost") or {}
+    typer.echo(f"tokens in={c.get('input_tokens', 0)} out={c.get('output_tokens', 0)} "
+               f"cost≈${c.get('cost_usd_known', 0)} ({c.get('calls_without_price', 0)} call(s) without price) "
+               f"- log: <workspace>/runs/costs.jsonl")
 
 
 @app.command()

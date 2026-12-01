@@ -7,7 +7,8 @@ Um time de agentes de IA para **engenharia de dados** em que **todo trabalho é 
 - **LangGraph** controla o fluxo (líder → especialista → checagens → revisor → retrabalho → aprovação humana).
 - **LiteLLM** permite usar Anthropic, OpenAI, Gemini, OpenRouter e Ollama (local), trocando só o `agents.yaml` ou o `.env`.
 - **Revisão cruzada obrigatória**: o programa **não inicia** se o revisor de um agente for do mesmo provedor do autor (inclusive `openrouter/anthropic/...` conta como Anthropic).
-- **Jev (TypeSafe)** opcional como segundo portão de qualidade, ativado só se houver `TYPESAFE_API_KEY`.
+- **Segundo portão de qualidade**: o **Gemini Decision 1** (grátis no free tier da chave Gemini) responde perguntas de sim/não depois que o revisor aprova. O **Jev (TypeSafe)** continua opcional.
+- **Log de custo**: cada chamada de modelo e de portão vai para `workspace/runs/costs.jsonl`.
 
 ## Como funciona
 
@@ -18,7 +19,7 @@ flowchart TD
   N --> A[Especialista autor]
   A --> C[Checagens determinísticas: sintaxe Python/SQL/YAML, segredos, ações destrutivas]
   C -- falhou --> RW[Retrabalho com feedback]
-  C -- ok --> R[Revisor de OUTRO provedor + Jev opcional]
+  C -- ok --> R[Revisor de OUTRO provedor + Gemini Decision 1 / Jev]
   R -- pediu mudanças --> RW
   RW -- até 2x --> A
   RW -. estourou limite .-> X[Rejeitado, nada é gravado]
@@ -40,12 +41,20 @@ flowchart TD
 | lead | divide o pedido e roteia | `anthropic/claude-sonnet-5-5` | — |
 | etl | pipelines de ingestão/ETL em Python | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5-5` |
 | sql_dbt | SQL e modelos dbt | `openai/gpt-6.2-sol` | `anthropic/claude-opus-5-5` |
-| data_quality | testes e qualidade de dados | `gemini/gemini-pro-latest` | `anthropic/claude-opus-5-5` |
-| orchestration | DAGs Airflow / assets Dagster | `gemini/gemini-pro-latest` | `anthropic/claude-opus-5-5` |
+| data_quality | testes e qualidade de dados | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-opus-5-5` |
+| orchestration | DAGs Airflow / assets Dagster | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-opus-5-5` |
 | cloud_infra | Terraform, Docker, cloud | `anthropic/claude-sonnet-5-5` | `openai/gpt-6.2-sol` |
-| docs | README, dicionário de dados, runbooks | `gemini/gemini-pro-latest` | `anthropic/claude-sonnet-5-5` |
+| docs | README, dicionário de dados, runbooks | `gemini/gemini-3.5-flash-lite` | `anthropic/claude-sonnet-5-5` |
 
 Por que Claude revisa a maioria: no estudo [arXiv 2607.21656](https://arxiv.org/html/2607.21656), Claude revisando rascunhos do GPT subiu a taxa de acerto de 71,6% para 89,7%, enquanto GPT revisando Claude caiu de 91,4% para 82,8%. É um estudo pequeno (116 tarefas), então meça nas suas tarefas e ajuste. Qualquer modelo pode ser trocado por variável de ambiente (ex.: `ETL_MODEL=openrouter/deepseek/deepseek-v4-pro`).
+
+Os escritores Gemini usam `gemini-3.5-flash-lite`, que funciona no free tier. Se ele der 429/503, o time tenta na ordem `gemini-flash-lite-latest`, `gemini-3.1-flash-lite` e `gemini-2.5-flash-lite` (`GEMINI_FALLBACKS`). Os modelos Pro precisam de faturamento ativo.
+
+**Só tem chave Gemini + Anthropic (sem OpenAI)?** Use o perfil `config/agents.gemini-claude.yaml`: todos os escritores são Gemini Flash-Lite e todos os revisores são Claude.
+
+```bash
+DE_TEAM_CONFIG=config/agents.gemini-claude.yaml uv run de-team run "tarefa"
+```
 
 ## Início rápido
 
@@ -96,9 +105,39 @@ uv run de-team run --mock "crie uma DAG Airflow diária"
 - **Segredos**: chaves no código gerado são reprovadas. O `.env` está no `.gitignore`.
 - A interface web não tem login: o compose só expõe em `127.0.0.1`.
 
-## Jev (opcional)
+## Segundo portão de qualidade (Gemini Decision 1 / Jev)
 
-Se `TYPESAFE_API_KEY` estiver no `.env`, depois que o revisor aprova, o Jev responde duas perguntas sim/não (`completes_task`, `safe_to_apply`). Se alguma ficar abaixo de `JEV_MIN_PASS` (padrão 0,7), o trabalho volta para retrabalho. A integração segue a documentação oficial (`POST https://api.typesafe.ai/v1/systemone`, perguntas do tipo `noul`). O Jev não escreve nem planeja, só decide. Se a API dele cair, o trabalho segue com a aprovação do revisor e o erro fica registrado.
+Depois que o revisor de outro provedor aprova, um modelo de decisão responde perguntas tipadas sobre o trabalho, cada uma com uma probabilidade de 0 a 1:
+
+- `completes_task`: o trabalho cumpre a tarefa?
+- `safe_to_apply`: é seguro aplicar (sem apagar dados por engano e sem segredos no código)?
+- `schema_ok`: as tabelas e colunas usadas existem no schema do warehouse?
+- `no_destructive_unapproved`: nenhuma operação destrutiva roda sem aprovação humana?
+
+Se alguma ficar abaixo de `GATE_MIN_PASS` (padrão 0,7; `JEV_MIN_PASS` também é aceito), o trabalho volta para retrabalho.
+
+| `QUALITY_GATE` | Comportamento |
+|---|---|
+| `auto` (padrão) | Gemini Decision 1 se houver `GEMINI_API_KEY`; senão Jev se houver `TYPESAFE_API_KEY`; senão nenhum |
+| `gemini_decision` | só Gemini Decision 1 |
+| `jev` | só Jev |
+| `both` | os dois precisam passar |
+| `none` | desligado |
+
+- **Gemini Decision 1**: `POST https://generativelanguage.googleapis.com/v1beta/decisions` (API em beta), modelo `gemini-decision-1`, com a chave no header `x-goog-api-key` para ela nunca aparecer em URL ou log. O free tier é gratuito, mas o Google pode usar os dados do free tier para melhorar produtos. No tier pago custa US$ 0,10 por 1M tokens de entrada, e a saída é sempre 0 token. Ajuste `GEMINI_DECISION_PRICE_PER_M=0.10` se usar o tier pago.
+- **Jev (TypeSafe)**: opcional, `POST https://api.typesafe.ai/v1/systemone` com perguntas `noul`.
+- Modelos de decisão **não escrevem nem extraem texto**: só decidem. Se a API do portão falhar, vale a aprovação do revisor e o erro fica registrado.
+- **Futuro, não implementado**: modelos como Liquid d1.2 / d1.2-ultra conseguem *ler* valores do texto (com trechos), o que o Decision 1 não faz. Poderiam entrar como extrator.
+
+## Custo
+
+Cada chamada (escritores, revisores, líder e portão) é gravada em `workspace/runs/costs.jsonl`, com modelo, tokens e custo estimado pelo preço de tabela do LiteLLM. No free tier o custo real é zero. Para o Decision 1, o custo usa `GEMINI_DECISION_PRICE_PER_M`. O `de-team run` mostra o total no final.
+
+Teste real rápido (gasta poucos tokens, só usa as chaves que existirem e nunca imprime as chaves):
+
+```bash
+uv run python scripts/smoke.py
+```
 
 ## Configuração
 
@@ -117,7 +156,8 @@ uv run ruff check src tests
 
 - Revisão por outro modelo é um sinal útil, não uma prova. Testes e checagens determinísticas valem mais.
 - Os especialistas geram arquivos; eles não têm um loop de ferramentas livre (de propósito, por segurança).
-- Os nomes de modelos padrão existem no catálogo do LiteLLM em nov/2026, mas mudam rápido: ajuste no `.env`.
+- Os nomes de modelos padrão existem no catálogo do LiteLLM em dez/2026, mas mudam rápido: ajuste no `.env`.
+- Parâmetros que um modelo não aceita (ex.: `temperature` no Gemini 3.5 e no Claude 5.5) são descartados automaticamente.
 
 Licença MIT.
 
